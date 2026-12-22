@@ -1,4 +1,4 @@
-# TP-Link Kasa Cloud for Home Assistant
+# TP-Link Kasa and Tapo Cloud for Home Assistant
 
 [![Validate](https://github.com/skystream006/hassio_kasa_tapo_cloud/actions/workflows/validate.yml/badge.svg?branch=main)](https://github.com/skystream006/hassio_kasa_tapo_cloud/actions/workflows/validate.yml)
 [![License](https://img.shields.io/github/license/skystream006/hassio_kasa_tapo_cloud)](LICENSE)
