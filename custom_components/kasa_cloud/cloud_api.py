@@ -2,7 +2,8 @@
 
 Talks the legacy ("v1") Kasa cloud protocol: an unsigned JSON POST to
 ``wap.tplinkcloud.com``, then per-device ``passthrough`` calls in which the
-device command is carried as a JSON *string* in ``requestData``.
+device command is carried as a JSON *string* in ``requestData``. SMART plugs
+are reached through the IoT cloud in ``tapo_cloud`` first.
 
 Design rules enforced here, because the audited upstream broke all of them:
 
@@ -21,18 +22,23 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
+import contextlib
 import json
 import logging
 import uuid
+from collections.abc import Iterator
 
 import aiohttp
 from yarl import URL
+
+from .tapo_cloud import IotCloudError, TapoIotCloud, iot_server
 
 _LOGGER = logging.getLogger(__name__)
 
 BASE_URL = "https://wap.tplinkcloud.com"
 
-# Only hosts under this suffix may receive our session token.
+# Only hosts under this suffix may receive our session token over the legacy
+# API. The IoT cloud's host is built from a validated region code instead.
 ALLOWED_HOST_SUFFIX = ".tplinkcloud.com"
 
 # Give up rather than keep submitting credentials that are being refused.
@@ -83,9 +89,9 @@ SUPPORTED_DEVICE_TYPES = frozenset(
 TAPO_SUPPORTED_DEVICE_TYPES = frozenset({"SMART.TAPOPLUG"})
 SMART_KASA_PLUG_TYPE = "SMART.KASAPLUG"
 
-# SMART devices hold their cloud session with the "-gw" gateway rather than the
-# Kasa app server listed in ``appServerUrl``; the app server answers -20571
-# "Device is offline" for them even while the app can control them.
+# SMART passthrough is tried on the "-gw" gateway before the Kasa app server
+# listed in ``appServerUrl``, which answers -20571 "Device is offline" for many
+# SMART devices.
 GATEWAY_URL = "https://wap-gw.tplinkcloud.com"
 _NO_ROUTE = object()
 
@@ -625,13 +631,27 @@ class KasaCloudChildDevice:
         await self._set_relay(0)
 
 
-class SmartCloudPlug(KasaCloudDevice):
-    """A plug driven with SMART commands through the cloud passthrough.
+@contextlib.contextmanager
+def _iot_errors() -> Iterator[None]:
+    try:
+        yield
+    except IotCloudError as err:
+        raise KasaCloudError(f"IoT cloud: {err}") from err
 
-    ``sys_info`` holds the device's ``get_device_info`` reply, whose fields
-    differ from Kasa's ``get_sysinfo``, so every property that would read a
-    Kasa field is overridden here.
+
+class SmartCloudPlug(KasaCloudDevice):
+    """A plug on TP-Link's SMART protocol.
+
+    These are connected to the IoT cloud rather than the Kasa cloud, so state
+    and switching go there, with the SMART passthrough kept as a fallback.
+
+    ``sys_info`` uses the field names of the SMART ``get_device_info`` reply,
+    which differ from Kasa's ``get_sysinfo``, so every property that would read
+    a Kasa field is overridden here.
     """
+
+    # Which path last reached the plug.
+    _use_passthrough = False
 
     @property
     def alias(self) -> str:
@@ -726,12 +746,7 @@ class SmartCloudPlug(KasaCloudDevice):
     async def update(self, include_emeter: bool = True) -> None:
         """Refresh cached state. Raises so the coordinator can go unavailable."""
         try:
-            data = await self._send_smart("get_device_info")
-            if not isinstance(data.get("device_on"), bool):
-                raise KasaCloudError(
-                    "SMART get_device_info returned no valid on/off state"
-                )
-            self.sys_info = data
+            self.sys_info = await self._read_state()
         except KasaCloudError:
             self.sys_info = {}
             self._emeter_realtime = {}
@@ -739,6 +754,54 @@ class SmartCloudPlug(KasaCloudDevice):
 
         if include_emeter and self.has_emeter:
             await self._update_emeter()
+
+    async def _read_state(self) -> dict:
+        """Try the path that last reached the plug, then the other one."""
+        paths = [False, True]
+        if self._use_passthrough:
+            paths.reverse()
+        errors: list[str] = []
+        for use_passthrough in paths:
+            read = (
+                self._read_passthrough_state
+                if use_passthrough
+                else self._read_iot_state
+            )
+            try:
+                state = await read()
+            except KasaCloudAuthError:
+                raise
+            except KasaCloudError as err:
+                _LOGGER.debug("SMART state read for %s failed: %s", self.device_id, err)
+                errors.append(str(err))
+                continue
+            self._use_passthrough = use_passthrough
+            return state
+        raise KasaCloudError("; ".join(errors))
+
+    def _iot_server(self) -> str:
+        server = iot_server(self.device_info)
+        if server is None:
+            raise KasaCloudError("IoT cloud: the device's region is unknown")
+        return server
+
+    async def _read_iot_state(self) -> dict:
+        server = self._iot_server()
+        with _iot_errors():
+            on, _ = await self.client.iot.read_shadow(server, self.device_id)
+            if await self.client.iot.is_offline(server, self.device_id):
+                raise KasaCloudError("IoT cloud: the plug is offline")
+        return {
+            "device_on": on,
+            "fw_ver": self.device_info.get("fwVer"),
+            "hw_ver": self.device_info.get("deviceHwVer"),
+        }
+
+    async def _read_passthrough_state(self) -> dict:
+        data = await self._send_smart("get_device_info")
+        if not isinstance(data.get("device_on"), bool):
+            raise KasaCloudError("SMART get_device_info returned no valid on/off state")
+        return data
 
     async def _send_smart(self, method: str, params: dict | None = None) -> dict:
         command: dict = {"method": method}
@@ -777,10 +840,30 @@ class SmartCloudPlug(KasaCloudDevice):
         raise last_error  # type: ignore[misc]  # routes is never empty
 
     async def turn_on(self) -> None:
-        await self._send_smart("set_device_info", {"device_on": True})
+        await self._set_power(True)
 
     async def turn_off(self) -> None:
-        await self._send_smart("set_device_info", {"device_on": False})
+        await self._set_power(False)
+
+    async def _set_power(self, on: bool) -> None:
+        # The other path may be tried only while nothing has been sent: a
+        # command that may have been delivered is not sent again.
+        if not self._use_passthrough:
+            try:
+                server = self._iot_server()
+                with _iot_errors():
+                    _, version = await self.client.iot.read_shadow(
+                        server, self.device_id
+                    )
+            except KasaCloudAuthError:
+                raise
+            except KasaCloudError as err:
+                _LOGGER.debug("SMART state read for %s failed: %s", self.device_id, err)
+            else:
+                with _iot_errors():
+                    await self.client.iot.set_power(server, self.device_id, on, version)
+                return
+        await self._send_smart("set_device_info", {"device_on": on})
 
     async def set_brightness(self, brightness: int) -> None:
         raise KasaCloudError("SMART plugs do not support brightness")
@@ -825,17 +908,23 @@ class KasaEP25CloudDevice(SmartCloudPlug):
     async def _update_emeter(self) -> None:
         self._emeter_realtime = {}
         try:
-            data = await self._send_smart("get_energy_usage")
-            power_mw = data.get("current_power")
-            if type(power_mw) is not int or power_mw < 0:
-                raise KasaCloudError(
-                    "EP25 get_energy_usage returned no valid power reading"
-                )
-            self._emeter_realtime = {"power_mw": power_mw}
+            self._emeter_realtime = {"power_mw": await self._read_power_mw()}
         except KasaCloudAuthError:
             raise
         except KasaCloudError as err:
             _LOGGER.debug("Energy read failed for %s: %s", self.device_id, err)
+
+    async def _read_power_mw(self) -> int:
+        if not self._use_passthrough:
+            with _iot_errors():
+                return await self.client.iot.current_power_mw(
+                    self._iot_server(), self.device_id
+                )
+        data = await self._send_smart("get_energy_usage")
+        power_mw = data.get("current_power")
+        if type(power_mw) is not int or power_mw < 0:
+            raise KasaCloudError("EP25 get_energy_usage returned no valid power reading")
+        return power_mw
 
 
 class KasaCloudClient:
@@ -867,6 +956,7 @@ class KasaCloudClient:
         self._token_generation = 0
         self._login_failures = 0
         self._rejected_hosts: set[str | None] = set()
+        self._iot: TapoIotCloud | None = None
 
     @property
     def terminal_uuid(self) -> str:
@@ -875,6 +965,47 @@ class KasaCloudClient:
     @property
     def account_type(self) -> str:
         return self._account_type
+
+    @property
+    def iot(self) -> TapoIotCloud:
+        """The IoT cloud, which is where SMART plugs are connected.
+
+        It belongs to the Tapo app, so a Kasa sign-in makes a second sign-in as
+        Tapo with the same credentials.
+        """
+        if self._iot is None:
+            signer = self
+            if self._account_type != ACCOUNT_TYPE_TAPO:
+                signer = KasaCloudClient(
+                    self._username,
+                    self._password,
+                    self._session,
+                    # Its own terminal, so neither sign-in displaces the other.
+                    terminal_uuid=str(
+                        uuid.uuid5(uuid.NAMESPACE_OID, self._terminal_uuid)
+                    ),
+                    account_type=ACCOUNT_TYPE_TAPO,
+                )
+
+            async def token_for(stale: str | None) -> str:
+                try:
+                    return await signer.session_token(stale)
+                except KasaCloudAuthError as err:
+                    if signer is self:
+                        raise
+                    # Only the account's own sign-in may decide the password is
+                    # wrong; this one failing must not ask for it again.
+                    raise KasaCloudError(f"Tapo sign-in failed: {err}") from None
+
+            self._iot = TapoIotCloud(self._session, token_for, signer.terminal_uuid)
+        return self._iot
+
+    async def session_token(self, stale: str | None = None) -> str:
+        """Return the session token, signing in again if it is still ``stale``."""
+        await self._ensure_token()
+        if stale is not None and stale == self._token:
+            await self._ensure_token(seen_generation=self._token_generation)
+        return self._token
 
     def _endpoint(self, url_override: str | None) -> URL:
         """Resolve the request URL, refusing anything not clearly TP-Link's.

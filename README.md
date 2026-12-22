@@ -30,7 +30,8 @@ differs and why.
 - **This uses TP-Link's legacy ("v1") cloud API, which TP-Link has
   deprecated.** It works today — verified, and its TLS certificate is renewed
   into late 2026 — but current Kasa app clients use a newer signed API. Expect
-  this to stop working eventually, with no warning.
+  this to stop working eventually, with no warning. SMART plugs additionally
+  use TP-Link's IoT cloud (see [Known limitations](#known-limitations)).
   [docs/v2-migration.md](docs/v2-migration.md) records what a migration would
   involve, why it is not worth doing pre-emptively, and a one-line command to
   check whether the endpoint is still answering.
@@ -62,8 +63,8 @@ Specifically, that means:
 What that does **not** amount to:
 
 - No independent human security audit. If you are installing this, read
-  `custom_components/kasa_cloud/cloud_api.py` yourself — it is the file that
-  handles your credentials, and it is under 800 lines.
+  `custom_components/kasa_cloud/cloud_api.py` and `tapo_cloud.py` yourself —
+  they are the files that handle your credentials and session tokens.
 - The tests exercise a fake cloud, not TP-Link's. They prove internal
   consistency, not that the protocol assumptions are correct. The protocol is
   undocumented and reverse-engineered.
@@ -140,8 +141,7 @@ or a group.
 ## Known limitations
 
 - **Tapo support is experimental and limited to plugs.** A Tapo sign-in adds
-  Tapo plugs (`SMART.TAPOPLUG`) with on/off, reboot, signal strength and
-  overheat state, using Tapo's own commands. It has not been verified against a
+  Tapo plugs (`SMART.TAPOPLUG`) with on/off. It has not been verified against a
   physical Tapo plug. Setup requires a valid state reply from at least one plug
   through the cloud; a successful sign-in alone is not enough. Tapo bulbs,
   strips, hubs and cameras, and Tapo energy monitoring are not supported.
@@ -151,12 +151,21 @@ or a group.
   support; its cloud path has not been verified on hardware. Voltage, current,
   and cumulative energy are not exposed for the SMART variant. Other
   `SMART.KASAPLUG` models are not supported.
-- SMART devices (Tapo plugs and the SMART EP25) are sent commands through
-  TP-Link's regional `-wap-gw` gateway, because the Kasa app server listed for
-  them answers "Device is offline" (`-20571`) even while the app controls them.
-  If the gateway refuses, the listed app server is tried. Their **Cloud
-  connection** sensor reflects whether the last poll reached the device, not
-  the device list's status.
+- **SMART plugs (Tapo and the SMART EP25) use TP-Link's IoT cloud.** The Kasa
+  cloud can report them offline and refuse to relay commands to them, so they
+  are read and switched through `<region>-app-server.iot.i.tplinknbu.com`,
+  which the Tapo app uses. For this, a Kasa sign-in also signs in as the Tapo
+  app with the same email and password. The IoT cloud's certificates come from
+  TP-Link's own certificate authority, which the integration trusts for this
+  connection only, with certificate and host name checks on. If the IoT cloud
+  cannot serve a plug, the integration falls back to the passthrough on
+  TP-Link's regional `-wap-gw` gateway, then on the listed app server. Signal
+  strength, overheat state and reboot are only available through that
+  passthrough.
+- A SMART plug's **Cloud connection** sensor reflects whether the last poll
+  reached it; a plug that loses power can take a minute or so to show as
+  disconnected. To see why one is unavailable, enable debug logging for
+  `custom_components.kasa_cloud` and look for `SMART state read` lines.
 - Cloud polling means state changes made outside Home Assistant take up to
   60 seconds to appear. There is no push.
 - Energy readings on a strip cost one cloud call per outlet per poll.

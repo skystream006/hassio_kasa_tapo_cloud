@@ -6,25 +6,27 @@ depends only on aiohttp + stdlib, so it is testable without Home Assistant.
 from __future__ import annotations
 
 import asyncio
-import importlib.util
+import hashlib
+import importlib
 import json
+import ssl
+import sys
+import types
 from pathlib import Path
 
 import aiohttp
 import pytest
 from yarl import URL
 
-# Load cloud_api.py directly: importing it via the package would pull in
-# custom_components/kasa_cloud/__init__.py, which requires Home Assistant.
-_MODULE_PATH = (
-    Path(__file__).resolve().parents[1]
-    / "custom_components"
-    / "kasa_cloud"
-    / "cloud_api.py"
-)
-_spec = importlib.util.spec_from_file_location("kasa_cloud_api", _MODULE_PATH)
-cloud_api = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(cloud_api)
+# Load the client without running custom_components/kasa_cloud/__init__.py,
+# which requires Home Assistant. A stand-in parent package resolves its imports.
+_PACKAGE = types.ModuleType("kasa_client")
+_PACKAGE.__path__ = [
+    str(Path(__file__).resolve().parents[1] / "custom_components" / "kasa_cloud")
+]
+sys.modules["kasa_client"] = _PACKAGE
+cloud_api = importlib.import_module("kasa_client.cloud_api")
+tapo_cloud = importlib.import_module("kasa_client.tapo_cloud")
 
 BASE_URL = cloud_api.BASE_URL
 KasaCloudAuthError = cloud_api.KasaCloudAuthError
@@ -45,7 +47,7 @@ class FakeResponse:
         self.status = status
         self._url = url
 
-    async def json(self):
+    async def json(self, content_type=None):
         return self._payload
 
     def raise_for_status(self):
@@ -70,11 +72,25 @@ class FakeResponse:
 
 
 class FakeSession:
-    """Records every request and replays canned responses."""
+    """Records every request and replays canned responses.
 
-    def __init__(self, handler):
+    ``post`` is the legacy API and ``request`` is the IoT cloud.
+    """
+
+    def __init__(self, handler, iot=None):
         self._handler = handler
+        self._iot = iot
         self.requests: list[dict] = []
+        self.iot_requests: list[dict] = []
+
+    def request(
+        self, method, url, params=None, json=None, headers=None, ssl=None,
+        allow_redirects=True, timeout=None,
+    ):
+        self.iot_requests.append(
+            {"method": method, "url": url, "headers": headers, "ssl": ssl}
+        )
+        return self._iot(method, url, params, json)
 
     def post(self, url, json=None, headers=None, timeout=None, allow_redirects=True):
         url = str(url)
@@ -151,9 +167,18 @@ def hs300_device(client: KasaCloudClient) -> KasaCloudDevice:
     )
 
 
+class UnreachableIot:
+    """An IoT cloud that never answers, leaving only the passthrough."""
+
+    async def read_shadow(self, server, device_id):
+        raise tapo_cloud.IotCloudError("cannot reach it")
+
+
 def make_client(handler) -> tuple[KasaCloudClient, FakeSession]:
     session = FakeSession(handler)
-    return KasaCloudClient("user@example.com", "pw", session=session), session
+    client = KasaCloudClient("user@example.com", "pw", session=session)
+    client._iot = UnreachableIot()
+    return client, session
 
 
 # --------------------------------------------------------------------------
@@ -965,6 +990,7 @@ def make_tapo_client(handler) -> tuple[KasaCloudClient, FakeSession]:
     client = KasaCloudClient(
         "user@example.com", "pw", session=session, account_type="tapo"
     )
+    client._iot = UnreachableIot()
     return client, session
 
 
@@ -1226,6 +1252,204 @@ async def test_smart_plug_does_not_resend_after_a_device_level_rejection():
     with pytest.raises(KasaCloudError, match="-1008"):
         await plug.turn_on()
     assert len(session.requests) == 2
+
+
+# --------------------------------------------------------------------------
+# SMART plugs through the IoT cloud
+# --------------------------------------------------------------------------
+
+TPLINK_ROOT_SHA256 = "8b54f0364e840fb010d517324725f0d30245d35b45f9be4b6e50b84f03fdec19"
+
+
+class FakeIot:
+    """The IoT cloud's view of a plug: its shadow, status and power draw."""
+
+    def __init__(self, *, status=1, obeys=True, usage=None, moves=0):
+        self.on = False
+        self.version = 7
+        self.status = status
+        self.obeys = obeys
+        self.usage = usage or {
+            "get_energy_usage": {"energy_usage": {"current_power": 12345}}
+        }
+        self.moves = moves  # reads after which someone else changes the shadow
+        self.writes: list[dict] = []
+
+    def __call__(self, method, url, params, body):
+        path = URL(url).path
+        if path == "/v1/things":
+            return FakeResponse(
+                {
+                    "data": [
+                        {"thingName": name, "status": self.status}
+                        for name in ("PLUG", "EP25-SMART")
+                    ]
+                }
+            )
+        if path == "/v1/things/shadows":
+            shadow = {
+                "thingName": params["thingNames"],
+                "version": self.version,
+                "state": {"reported": {"on": self.on}},
+            }
+            if self.moves:
+                self.moves -= 1
+                self.version += 1
+            return FakeResponse({"shadows": [shadow]})
+        if path.endswith("/usage"):
+            return FakeResponse(self.usage[body["method"]])
+        assert method == "PATCH"
+        self.writes.append(body)
+        if body["version"] != self.version + 1:
+            return FakeResponse({"code": 11000, "message": "conflict"}, status=409)
+        self.version = body["version"]
+        if self.obeys:
+            self.on = body["state"]["desired"]["on"]
+        return FakeResponse({"version": self.version})
+
+
+def iot_plug(iot, device=TapoCloudDevice):
+    """A plug whose passthrough refuses it, as the Kasa cloud does."""
+
+    def handler(url, payload):
+        if payload["method"] == "login":
+            return FakeResponse(LOGIN_OK, url=url)
+        return FakeResponse({"error_code": -20571, "msg": "Device is offline"}, url=url)
+
+    session = FakeSession(handler, iot)
+    client = KasaCloudClient(
+        "user@example.com", "pw", session=session, account_type="tapo"
+    )
+    return device({"deviceId": "PLUG", "deviceRegion": "us-east-1"}, client), session
+
+
+async def test_smart_plug_is_read_and_switched_through_the_iot_cloud():
+    iot = FakeIot()
+
+    def handler(url, payload):
+        if payload["method"] == "login":
+            return FakeResponse(LOGIN_OK, url=url)
+        assert payload["method"] == "getDeviceList"
+        return FakeResponse(MIXED_DEVICE_LIST, url=url)
+
+    session = FakeSession(handler, iot)
+    client = KasaCloudClient("user@example.com", "pw", session=session)
+    _, _, plug = await client.get_devices()
+
+    await plug.update()
+    assert (plug.is_on, plug.is_connected) == (False, True)
+    assert plug.emeter_realtime == {"power_mw": 12345}
+    await plug.turn_on()
+    await plug.update(include_emeter=False)
+    assert plug.is_on is True
+    assert iot.writes == [{"version": 8, "state": {"desired": {"on": True}}}]
+
+    logins = [
+        r["json"]["params"] for r in session.requests if r["json"]["method"] == "login"
+    ]
+    assert [p["appType"] for p in logins] == ["Kasa_Android", "Tapo_Android"]
+    assert logins[0]["terminalUUID"] != logins[1]["terminalUUID"]
+    request = session.iot_requests[0]
+    assert URL(request["url"]).host == "use1-app-server.iot.i.tplinknbu.com"
+    assert request["headers"]["Authorization"] == "ut|TOKEN-ABC123"
+    assert request["headers"]["app-cid"].endswith(logins[1]["terminalUUID"])
+    context = request["ssl"]
+    assert context.verify_mode == ssl.CERT_REQUIRED and context.check_hostname
+    assert TPLINK_ROOT_SHA256 in [
+        hashlib.sha256(der).hexdigest()
+        for der in context.get_ca_certs(binary_form=True)
+    ]
+
+
+async def test_unconfirmed_iot_switch_fails_without_being_resent(monkeypatch):
+    monkeypatch.setattr(tapo_cloud, "CONFIRM_DELAY", 0)
+    iot = FakeIot(obeys=False)
+    plug, session = iot_plug(iot)
+
+    with pytest.raises(KasaCloudError, match="did not confirm"):
+        await plug.turn_on()
+    assert len(iot.writes) == 1
+    assert "passthrough" not in session.methods_called
+
+
+async def test_iot_switch_retries_once_when_the_shadow_has_moved_on():
+    iot = FakeIot(moves=1)
+    plug, _ = iot_plug(iot)
+
+    await plug.turn_on()
+
+    assert [write["version"] for write in iot.writes] == [8, 9]
+    assert iot.on is True
+
+
+async def test_plug_the_iot_cloud_lists_as_offline_is_unavailable():
+    plug, _ = iot_plug(FakeIot(status=0))
+
+    with pytest.raises(KasaCloudError, match="the plug is offline.*-20571"):
+        await plug.update()
+    assert plug.is_connected is False
+
+
+async def test_iot_power_in_watts_is_converted_to_milliwatts():
+    usage = {"get_energy_usage": {}, "get_current_power": {"current_power": 12}}
+    plug, _ = iot_plug(FakeIot(usage=usage), device=KasaEP25CloudDevice)
+
+    await plug.update()
+
+    assert plug.emeter_realtime == {"power_mw": 12000}
+
+
+async def test_refused_iot_token_is_renewed_once_not_on_every_poll():
+    def refuse(method, url, params, body):
+        return FakeResponse({"code": 10000, "message": "invalid token"}, status=401)
+
+    plug, session = iot_plug(refuse)
+
+    for _ in range(3):
+        with pytest.raises(KasaCloudError, match="HTTP 401"):
+            await plug.update()
+    assert session.methods_called.count("login") == 2
+
+
+async def test_refused_tapo_sign_in_does_not_reauthenticate_a_kasa_account():
+    def handler(url, payload):
+        if payload["method"] == "login":
+            if payload["params"]["appType"] == "Tapo_Android":
+                return FakeResponse({"error_code": -20601}, url=url)
+            return FakeResponse(LOGIN_OK, url=url)
+        return FakeResponse({"error_code": -20571, "msg": "Device is offline"}, url=url)
+
+    session = FakeSession(handler, FakeIot())
+    client = KasaCloudClient("user@example.com", "pw", session=session)
+    plug = KasaEP25CloudDevice(
+        {"deviceId": "PLUG", "deviceRegion": "us-east-1"}, client
+    )
+
+    with pytest.raises(KasaCloudError, match="Tapo sign-in failed") as caught:
+        await plug.update()
+    assert not isinstance(caught.value, KasaCloudAuthError)
+    assert session.iot_requests == []
+
+
+@pytest.mark.parametrize(
+    ("record", "server"),
+    [
+        ({"deviceRegion": "eu-west-1"}, "https://euw1-app-server.iot.i.tplinknbu.com"),
+        (
+            {"appServerUrl": "https://use1-wap.tplinkcloud.com"},
+            "https://use1-app-server.iot.i.tplinknbu.com",
+        ),
+        (
+            {"appServerUrl": "https://eu-wap.tplinkcloud.com"},
+            "https://euw1-app-server.iot.i.tplinknbu.com",
+        ),
+        ({"appServerUrl": "https://use1-wap.tplinkcloud.com.evil.example"}, None),
+        ({"deviceRegion": "evil.example/-east-1"}, None),
+        ({}, None),
+    ],
+)
+def test_token_only_goes_to_a_regional_tplink_iot_host(record, server):
+    assert tapo_cloud.iot_server(record) == server
 
 
 # --------------------------------------------------------------------------

@@ -21,6 +21,7 @@ sys.path.insert(0, str(REPO / "custom_components"))
 MODULES = [
     "kasa_cloud",
     "kasa_cloud.cloud_api",
+    "kasa_cloud.tapo_cloud",
     "kasa_cloud.const",
     "kasa_cloud.coordinator",
     "kasa_cloud.entity",

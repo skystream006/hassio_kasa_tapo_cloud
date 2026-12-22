@@ -11,7 +11,7 @@
       },
       "kasa": {
         "title": "Kasa sign-in",
-        "description": "Enter the TP-Link account you use in the Kasa app. Home Assistant will control your Kasa plugs, switches, strips and bulbs through TP-Link's cloud, so they do not need to be on your local network.",
+        "description": "Enter the TP-Link account you use in the Kasa app. Home Assistant will control your Kasa plugs, switches, strips and bulbs through TP-Link's cloud, so they do not need to be on your local network. For a SMART EP25 it also signs in as the Tapo app with the same email and password.",
         "data": {
           "username": "Email",
           "password": "Password"
@@ -19,7 +19,7 @@
       },
       "tapo": {
         "title": "Tapo sign-in",
-        "description": "Enter the TP-Link account you use in the Tapo app. Tapo plugs are controlled through TP-Link's cloud with Tapo's own commands. Tapo support is experimental: only plugs are added, without energy monitoring.",
+        "description": "Enter the TP-Link account you use in the Tapo app. Tapo plugs are controlled through the TP-Link cloud that the Tapo app uses. Tapo support is experimental: only plugs are added, without energy monitoring.",
         "data": {
           "username": "Email",
           "password": "Password"
