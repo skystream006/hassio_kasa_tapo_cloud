@@ -83,6 +83,26 @@ SUPPORTED_DEVICE_TYPES = frozenset(
 TAPO_SUPPORTED_DEVICE_TYPES = frozenset({"SMART.TAPOPLUG"})
 SMART_KASA_PLUG_TYPE = "SMART.KASAPLUG"
 
+# SMART devices hold their cloud session with the "-gw" gateway rather than the
+# Kasa app server listed in ``appServerUrl``; the app server answers -20571
+# "Device is offline" for them even while the app can control them.
+GATEWAY_URL = "https://wap-gw.tplinkcloud.com"
+_NO_ROUTE = object()
+
+
+def _gateway_url(app_url: str | None) -> str:
+    """Map an app server URL to its regional gateway, e.g. use1-wap -> use1-wap-gw."""
+    try:
+        host = URL(app_url).host if app_url else None
+    except (ValueError, TypeError):
+        host = None
+    if not host or not host.endswith(ALLOWED_HOST_SUFFIX):
+        return GATEWAY_URL
+    label, _, rest = host.partition(".")
+    if not label.endswith("-gw"):
+        label = f"{label}-gw"
+    return f"https://{label}.{rest}"
+
 
 class KasaCloudError(Exception):
     """Base error for all Kasa cloud failures."""
@@ -90,6 +110,14 @@ class KasaCloudError(Exception):
 
 class KasaCloudConnectionError(KasaCloudError):
     """The cloud could not be reached, or returned a transport-level error."""
+
+
+class KasaCloudRequestError(KasaCloudError):
+    """The cloud answered a request with a non-zero ``error_code``."""
+
+    def __init__(self, message: str, code: object) -> None:
+        super().__init__(message)
+        self.code = code
 
 
 class KasaCloudAuthError(KasaCloudError):
@@ -685,6 +713,16 @@ class SmartCloudPlug(KasaCloudDevice):
     def led_status(self) -> bool | None:
         return None
 
+    @property
+    def is_connected(self) -> bool | None:
+        """Whether the last poll reached the device.
+
+        The legacy device list reports reachability through the Kasa app
+        server, which cannot reach SMART devices, so its ``status`` is not
+        evidence either way.
+        """
+        return bool(self.sys_info)
+
     async def update(self, include_emeter: bool = True) -> None:
         """Refresh cached state. Raises so the coordinator can go unavailable."""
         try:
@@ -706,10 +744,37 @@ class SmartCloudPlug(KasaCloudDevice):
         command: dict = {"method": method}
         if params is not None:
             command["params"] = params
-        result = await self.client.passthrough(
-            self.device_id, command, self.app_server_url
-        )
+        result = await self._passthrough_smart(command)
         return _smart_result(result, method)
+
+    async def _passthrough_smart(self, command: dict) -> dict:
+        """Send via the gateway, falling back to the listed app server.
+
+        Only a cloud-level refusal moves on to the other route: it means the
+        command was not delivered, so retrying cannot apply it twice.
+        """
+        routes = [_gateway_url(self.app_server_url), self.app_server_url]
+        preferred = getattr(self, "_smart_route", _NO_ROUTE)
+        if preferred is not _NO_ROUTE and preferred in routes:
+            routes.remove(preferred)
+            routes.insert(0, preferred)
+
+        last_error: KasaCloudRequestError | None = None
+        for route in dict.fromkeys(routes):
+            try:
+                result = await self.client.passthrough(self.device_id, command, route)
+            except KasaCloudRequestError as err:
+                _LOGGER.debug(
+                    "SMART passthrough for %s via %s refused: %s",
+                    self.device_id,
+                    URL(route).host if route else BASE_URL,
+                    err,
+                )
+                last_error = err
+                continue
+            self._smart_route = route
+            return result
+        raise last_error  # type: ignore[misc]  # routes is never empty
 
     async def turn_on(self) -> None:
         await self._send_smart("set_device_info", {"device_on": True})
@@ -916,7 +981,7 @@ class KasaCloudClient:
                 f"during {what} (error_code={code})"
             )
         if code != ERR_OK:
-            raise KasaCloudError(f"{what} failed (error_code={code})")
+            raise KasaCloudRequestError(f"{what} failed (error_code={code})", code)
 
     async def login(self) -> None:
         """Authenticate, replacing any existing token."""

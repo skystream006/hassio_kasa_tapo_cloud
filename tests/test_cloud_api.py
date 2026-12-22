@@ -12,6 +12,7 @@ from pathlib import Path
 
 import aiohttp
 import pytest
+from yarl import URL
 
 # Load cloud_api.py directly: importing it via the package would pull in
 # custom_components/kasa_cloud/__init__.py, which requires Home Assistant.
@@ -914,6 +915,7 @@ async def test_unsupported_devices_are_dropped_from_get_devices():
 # --------------------------------------------------------------------------
 
 TapoCloudDevice = cloud_api.TapoCloudDevice
+KasaEP25CloudDevice = cloud_api.KasaEP25CloudDevice
 
 MIXED_DEVICE_LIST = {
     "error_code": 0,
@@ -1037,7 +1039,9 @@ async def test_tapo_plug_is_polled_and_switched_with_tapo_commands():
         {"method": "get_device_info"},
         {"method": "set_device_info", "params": {"device_on": False}},
     ]
-    assert all(r["url"].startswith("https://use1-wap.tplinkcloud.com") for r in passthroughs)
+    assert all(
+        r["url"].startswith("https://use1-wap-gw.tplinkcloud.com/?") for r in passthroughs
+    )
 
 
 async def test_tapo_device_rejection_raises_and_clears_state():
@@ -1097,7 +1101,7 @@ async def test_smart_ep25_uses_kasa_sign_in_and_smart_switch_and_power_commands(
         if payload["method"] == "getDeviceList":
             return FakeResponse(MIXED_DEVICE_LIST, url=url)
         assert payload["params"]["deviceId"] == "EP25-SMART"
-        assert url.startswith("https://use1-wap.tplinkcloud.com/?")
+        assert url.startswith("https://use1-wap-gw.tplinkcloud.com/?")
         command = json.loads(payload["params"]["requestData"])
         if command["method"] == "get_device_info":
             return FakeResponse(smart_response({"device_on": state}), url=url)
@@ -1157,6 +1161,71 @@ async def test_smart_ep25_clears_failed_power_reading_without_losing_switch_stat
     await plug.update()
     assert plug.is_on is True
     assert plug.emeter_realtime == {}
+
+
+async def test_smart_plug_falls_back_to_app_server_and_remembers_it():
+    def handler(url, payload):
+        if payload["method"] == "login":
+            return FakeResponse(LOGIN_OK, url=url)
+        if "-gw." in url:
+            return FakeResponse({"error_code": -20571, "msg": "Device is offline"}, url=url)
+        return FakeResponse(smart_response({"device_on": True}), url=url)
+
+    client, session = make_client(handler)
+    plug = KasaEP25CloudDevice(
+        {
+            "deviceId": "EP25-SMART",
+            "appServerUrl": "https://use1-wap.tplinkcloud.com",
+            "status": 0,
+        },
+        client,
+    )
+
+    await plug.update(include_emeter=False)
+    await plug.update(include_emeter=False)
+
+    hosts = [URL(r["url"]).host for r in session.requests[1:]]
+    assert hosts == [
+        "use1-wap-gw.tplinkcloud.com",
+        "use1-wap.tplinkcloud.com",
+        "use1-wap.tplinkcloud.com",
+    ]
+    # The listed status says offline, but the device answered.
+    assert plug.is_connected is True
+
+
+async def test_smart_plug_reports_offline_when_every_route_refuses():
+    def handler(url, payload):
+        if payload["method"] == "login":
+            return FakeResponse(LOGIN_OK, url=url)
+        return FakeResponse({"error_code": -20571, "msg": "Device is offline"}, url=url)
+
+    client, session = make_client(handler)
+    plug = KasaEP25CloudDevice({"deviceId": "EP25-SMART", "status": 1}, client)
+    plug.sys_info = {"device_on": True}
+
+    with pytest.raises(KasaCloudError, match="-20571"):
+        await plug.update()
+
+    assert [URL(r["url"]).host for r in session.requests[1:]] == [
+        "wap-gw.tplinkcloud.com",
+        "wap.tplinkcloud.com",
+    ]
+    assert plug.is_connected is False
+
+
+async def test_smart_plug_does_not_resend_after_a_device_level_rejection():
+    def handler(url, payload):
+        if payload["method"] == "login":
+            return FakeResponse(LOGIN_OK, url=url)
+        return FakeResponse(smart_response(error_code=-1008), url=url)
+
+    client, session = make_client(handler)
+    plug = KasaEP25CloudDevice({"deviceId": "EP25-SMART"}, client)
+
+    with pytest.raises(KasaCloudError, match="-1008"):
+        await plug.turn_on()
+    assert len(session.requests) == 2
 
 
 # --------------------------------------------------------------------------

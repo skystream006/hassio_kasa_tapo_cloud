@@ -151,6 +151,12 @@ or a group.
   support; its cloud path has not been verified on hardware. Voltage, current,
   and cumulative energy are not exposed for the SMART variant. Other
   `SMART.KASAPLUG` models are not supported.
+- SMART devices (Tapo plugs and the SMART EP25) are sent commands through
+  TP-Link's regional `-wap-gw` gateway, because the Kasa app server listed for
+  them answers "Device is offline" (`-20571`) even while the app controls them.
+  If the gateway refuses, the listed app server is tried. Their **Cloud
+  connection** sensor reflects whether the last poll reached the device, not
+  the device list's status.
 - Cloud polling means state changes made outside Home Assistant take up to
   60 seconds to appear. There is no push.
 - Energy readings on a strip cost one cloud call per outlet per poll.
