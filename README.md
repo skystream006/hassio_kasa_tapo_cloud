@@ -144,9 +144,13 @@ or a group.
   overheat state, using Tapo's own commands. It has not been verified against a
   physical Tapo plug. Setup requires a valid state reply from at least one plug
   through the cloud; a successful sign-in alone is not enough. Tapo bulbs,
-  strips, hubs and cameras, Tapo energy monitoring and newer Kasa hardware on
-  the Tapo protocol (`SMART.KASAPLUG`) are not supported.
-- A Kasa sign-in adds only Kasa plugs, wall switches, dimmers, strips and bulbs.
+  strips, hubs and cameras, and Tapo energy monitoring are not supported.
+- Add the **Kasa EP25** via **Kasa account**. The legacy EP25
+  (`IOT.SMARTPLUGSWITCH`) uses the existing switch and energy sensors. The
+  SMART EP25 (`SMART.KASAPLUG`) has experimental on/off and live power
+  support; its cloud path has not been verified on hardware. Voltage, current,
+  and cumulative energy are not exposed for the SMART variant. Other
+  `SMART.KASAPLUG` models are not supported.
 - Cloud polling means state changes made outside Home Assistant take up to
   60 seconds to appear. There is no push.
 - Energy readings on a strip cost one cloud call per outlet per poll.

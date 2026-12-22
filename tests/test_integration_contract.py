@@ -219,6 +219,32 @@ def test_sensor_translation_keys_are_all_defined(translations):
     assert used <= defined, f"untranslated sensor keys: {used - defined}"
 
 
+async def test_smart_ep25_exposes_watts_without_unsupported_emeter_sensors():
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    cloud = importlib.import_module("kasa_cloud.cloud_api")
+    sensor = importlib.import_module("kasa_cloud.sensor")
+    client = cloud.KasaCloudClient("user@example.com", "pw", Mock())
+    plug = cloud.KasaEP25CloudDevice(
+        {"deviceId": "ep25", "deviceModel": "EP25", "deviceType": "SMART.KASAPLUG"},
+        client,
+    )
+    plug.sys_info = {"device_on": True, "rssi": -45}
+    plug._emeter_realtime = {"power_mw": 26219}
+    coordinator = SimpleNamespace(data={"ep25": plug})
+    entities = []
+
+    await sensor.async_setup_entry(
+        None, SimpleNamespace(runtime_data=coordinator), entities.extend
+    )
+
+    assert {entity.entity_description.key: entity.native_value for entity in entities} == {
+        "power": 26.2,
+        "rssi": -45,
+    }
+
+
 # --------------------------------------------------------------------------
 # Removed / deprecated Home Assistant APIs
 # --------------------------------------------------------------------------

@@ -147,6 +147,7 @@ async def async_setup_entry(
                 entities.extend(
                     KasaSensor(coordinator, device, description)
                     for description in EMETER_SENSORS
+                    if not device.has_power_only_emeter or description.key == "power"
                 )
 
         entities.extend(

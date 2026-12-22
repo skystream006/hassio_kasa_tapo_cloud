@@ -910,7 +910,7 @@ async def test_unsupported_devices_are_dropped_from_get_devices():
 
 
 # --------------------------------------------------------------------------
-# Tapo sign-in: Tapo devices get Tapo commands, never Kasa ones
+# Sign-ins select the account; the device type determines its commands
 # --------------------------------------------------------------------------
 
 TapoCloudDevice = cloud_api.TapoCloudDevice
@@ -920,6 +920,23 @@ MIXED_DEVICE_LIST = {
     "result": {
         "deviceList": [
             {"deviceId": "STRIP", "deviceType": "IOT.SMARTPLUGSWITCH"},
+            {
+                "deviceId": "EP25-LEGACY",
+                "deviceType": "IOT.SMARTPLUGSWITCH",
+                "deviceModel": "EP25(US)",
+            },
+            {
+                "deviceId": "EP25-SMART",
+                "deviceType": "SMART.KASAPLUG",
+                "deviceModel": "EP25(US)",
+                "appServerUrl": "https://use1-wap.tplinkcloud.com",
+                "status": 1,
+            },
+            {
+                "deviceId": "OTHER-SMART",
+                "deviceType": "SMART.KASAPLUG",
+                "deviceModel": "KP125M",
+            },
             {
                 "deviceId": "TAPO",
                 "deviceType": "SMART.TAPOPLUG",
@@ -934,7 +951,7 @@ MIXED_DEVICE_LIST = {
 }
 
 
-def tapo_response(result: dict | None = None, error_code: int = 0) -> dict:
+def smart_response(result: dict | None = None, error_code: int = 0) -> dict:
     reply = {"error_code": error_code}
     if result is not None:
         reply["result"] = result
@@ -951,7 +968,10 @@ def make_tapo_client(handler) -> tuple[KasaCloudClient, FakeSession]:
 
 @pytest.mark.parametrize(
     ("account_type", "app_type", "device_ids"),
-    [("kasa", "Kasa_Android", ["STRIP"]), ("tapo", "Tapo_Android", ["TAPO"])],
+    [
+        ("kasa", "Kasa_Android", ["STRIP", "EP25-LEGACY", "EP25-SMART"]),
+        ("tapo", "Tapo_Android", ["TAPO"]),
+    ],
 )
 async def test_each_sign_in_uses_its_app_and_keeps_only_its_devices(
     account_type, app_type, device_ids
@@ -986,7 +1006,7 @@ async def test_tapo_plug_is_polled_and_switched_with_tapo_commands():
         command = json.loads(payload["params"]["requestData"])
         if command["method"] == "get_device_info":
             return FakeResponse(
-                tapo_response(
+                smart_response(
                     {
                         "device_on": True,
                         "nickname": "S2l0Y2hlbg==",  # "Kitchen"
@@ -996,7 +1016,7 @@ async def test_tapo_plug_is_polled_and_switched_with_tapo_commands():
                 ),
                 url=url,
             )
-        return FakeResponse(tapo_response(), url=url)
+        return FakeResponse(smart_response(), url=url)
 
     client, session = make_tapo_client(handler)
     (plug,) = await client.get_devices()
@@ -1024,7 +1044,7 @@ async def test_tapo_device_rejection_raises_and_clears_state():
     def handler(url, payload):
         if payload["method"] == "login":
             return FakeResponse(LOGIN_OK, url=url)
-        return FakeResponse(tapo_response(error_code=-1008), url=url)
+        return FakeResponse(smart_response(error_code=-1008), url=url)
 
     client, _ = make_tapo_client(handler)
     plug = TapoCloudDevice({"deviceId": "TAPO", "deviceType": "SMART.TAPOPLUG"}, client)
@@ -1048,7 +1068,7 @@ async def test_tapo_does_not_treat_a_kasa_reply_as_a_successful_write():
     client, _ = make_tapo_client(handler)
     plug = TapoCloudDevice({"deviceId": "TAPO"}, client)
 
-    with pytest.raises(KasaCloudError, match="Tapo device status"):
+    with pytest.raises(KasaCloudError, match="SMART device status"):
         await plug.turn_on()
 
 
@@ -1056,7 +1076,7 @@ async def test_tapo_rejects_a_state_reply_without_a_boolean_on_off_value():
     def handler(url, payload):
         if payload["method"] == "login":
             return FakeResponse(LOGIN_OK, url=url)
-        return FakeResponse(tapo_response({"device_on": "false"}), url=url)
+        return FakeResponse(smart_response({"device_on": "false"}), url=url)
 
     client, _ = make_tapo_client(handler)
     plug = TapoCloudDevice({"deviceId": "TAPO"}, client)
@@ -1065,6 +1085,78 @@ async def test_tapo_rejects_a_state_reply_without_a_boolean_on_off_value():
     with pytest.raises(KasaCloudError, match="no valid on/off state"):
         await plug.update()
     assert plug.is_on is None
+
+
+async def test_smart_ep25_uses_kasa_sign_in_and_smart_switch_and_power_commands():
+    state = False
+
+    def handler(url, payload):
+        nonlocal state
+        if payload["method"] == "login":
+            return FakeResponse(LOGIN_OK, url=url)
+        if payload["method"] == "getDeviceList":
+            return FakeResponse(MIXED_DEVICE_LIST, url=url)
+        assert payload["params"]["deviceId"] == "EP25-SMART"
+        assert url.startswith("https://use1-wap.tplinkcloud.com/?")
+        command = json.loads(payload["params"]["requestData"])
+        if command["method"] == "get_device_info":
+            return FakeResponse(smart_response({"device_on": state}), url=url)
+        if command["method"] == "get_energy_usage":
+            return FakeResponse(
+                smart_response({"current_power": 26219, "today_energy": 3}), url=url
+            )
+        assert command["method"] == "set_device_info"
+        state = command["params"]["device_on"]
+        return FakeResponse(smart_response(), url=url)
+
+    client, session = make_client(handler)
+    _, legacy, plug = await client.get_devices()
+
+    await plug.update()
+    assert plug.is_on is False
+    assert plug.emeter_realtime == {"power_mw": 26219}
+    await plug.turn_on()
+    await plug.update(include_emeter=False)
+    assert plug.is_on is True
+    await plug.turn_off()
+    await plug.update(include_emeter=False)
+    assert plug.is_on is False
+
+    assert legacy.has_emeter
+    assert session.requests[0]["json"]["params"]["appType"] == "Kasa_Android"
+    methods = [session.request_data(i)["method"] for i in range(2, len(session.requests))]
+    assert methods == [
+        "get_device_info",
+        "get_energy_usage",
+        "set_device_info",
+        "get_device_info",
+        "set_device_info",
+        "get_device_info",
+    ]
+
+
+async def test_smart_ep25_clears_failed_power_reading_without_losing_switch_state():
+    energy_replies = iter([smart_response({"current_power": 0}), smart_response({})])
+
+    def handler(url, payload):
+        if payload["method"] == "login":
+            return FakeResponse(LOGIN_OK, url=url)
+        if payload["method"] == "getDeviceList":
+            return FakeResponse(MIXED_DEVICE_LIST, url=url)
+        command = json.loads(payload["params"]["requestData"])
+        if command["method"] == "get_device_info":
+            return FakeResponse(smart_response({"device_on": True}), url=url)
+        assert command["method"] == "get_energy_usage"
+        return FakeResponse(next(energy_replies), url=url)
+
+    client, _ = make_client(handler)
+    _, _, plug = await client.get_devices()
+    await plug.update()
+    assert plug.emeter_realtime == {"power_mw": 0}
+
+    await plug.update()
+    assert plug.is_on is True
+    assert plug.emeter_realtime == {}
 
 
 # --------------------------------------------------------------------------
@@ -1221,7 +1313,8 @@ def test_connectivity_is_unknown_when_cloud_omits_status():
 # Single-outlet emeter
 # --------------------------------------------------------------------------
 
-async def test_single_outlet_emeter_is_fetched_without_child_context():
+@pytest.mark.parametrize("model", ["KP115(US)", "EP25(US)"])
+async def test_single_outlet_emeter_is_fetched_without_child_context(model):
     def handler(url, payload):
         if payload["method"] == "login":
             return FakeResponse(LOGIN_OK, url=url)
@@ -1229,14 +1322,14 @@ async def test_single_outlet_emeter_is_fetched_without_child_context():
         if "emeter" in command:
             assert "context" not in command
             return FakeResponse(emeter_response({"power_mw": 7300}), url=url)
-        return FakeResponse(sysinfo_response({"relay_state": 1, "model": "KP115"}), url=url)
+        return FakeResponse(sysinfo_response({"relay_state": 1, "model": model}), url=url)
 
     client, _ = make_client(handler)
     device = KasaCloudDevice(
         {
-            "deviceId": "KP1",
+            "deviceId": "PLUG",
             "deviceType": "IOT.SMARTPLUGSWITCH",
-            "deviceModel": "KP115(US)",
+            "deviceModel": model,
             "appServerUrl": "https://use1-wap.tplinkcloud.com",
         },
         client,
@@ -1244,6 +1337,7 @@ async def test_single_outlet_emeter_is_fetched_without_child_context():
 
     await device.update()
 
+    assert device.is_on is True
     assert device.emeter_realtime["power_mw"] == 7300
 
 

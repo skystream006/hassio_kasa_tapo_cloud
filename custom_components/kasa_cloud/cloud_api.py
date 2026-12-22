@@ -71,10 +71,8 @@ EMETER_MODEL_PREFIXES = ("HS110", "HS300", "KP115", "KP125", "EP25")
 LIGHTING_SERVICE = "smartlife.iot.smartbulb.lightingservice"
 DIMMER_SERVICE = "smartlife.iot.dimmer"
 
-# getDeviceList returns every device on the account, including Tapo hardware
-# and cameras. Only these types speak the legacy relay/lighting protocol this
-# client implements; `SMART.*` devices use the newer KLAP/Tapo stack, and
-# cameras have nothing to switch.
+# Only these types use the legacy relay/lighting commands. Devices on the
+# SMART protocol are handled separately.
 SUPPORTED_DEVICE_TYPES = frozenset(
     {
         "IOT.SMARTPLUGSWITCH",  # plugs, wall switches, dimmers, power strips
@@ -82,8 +80,8 @@ SUPPORTED_DEVICE_TYPES = frozenset(
     }
 )
 
-# Tapo sign-ins drive these with Tapo's method-based commands instead.
 TAPO_SUPPORTED_DEVICE_TYPES = frozenset({"SMART.TAPOPLUG"})
+SMART_KASA_PLUG_TYPE = "SMART.KASAPLUG"
 
 
 class KasaCloudError(Exception):
@@ -182,8 +180,8 @@ def _payload_section(result: dict, service: str, method: str) -> dict:
     return section
 
 
-def _tapo_result(result: dict, method: str) -> dict:
-    """Pull the device's ``result`` out of a Tapo passthrough reply."""
+def _smart_result(result: dict, method: str) -> dict:
+    """Pull the device's ``result`` out of a SMART passthrough reply."""
     outer = result.get("result") if isinstance(result, dict) else None
     response_data = outer.get("responseData") if isinstance(outer, dict) else None
     if isinstance(response_data, str):
@@ -192,11 +190,11 @@ def _tapo_result(result: dict, method: str) -> dict:
         except ValueError as err:
             raise KasaCloudError("Malformed responseData from TP-Link cloud") from err
     if not isinstance(response_data, dict):
-        raise KasaCloudError(f"Missing Tapo device response for {method}")
+        raise KasaCloudError(f"Missing SMART device response for {method}")
 
     err_code = response_data.get("error_code")
     if type(err_code) is not int:
-        raise KasaCloudError(f"Missing or invalid Tapo device status for {method}")
+        raise KasaCloudError(f"Missing or invalid SMART device status for {method}")
     if err_code != 0:
         raise KasaCloudError(f"Device rejected {method} (error_code={err_code})")
     section = response_data.get("result")
@@ -205,6 +203,8 @@ def _tapo_result(result: dict, method: str) -> dict:
 
 class KasaCloudDevice:
     """A device as seen through the Kasa cloud."""
+
+    has_power_only_emeter = False
 
     def __init__(self, device_info: dict, client: KasaCloudClient) -> None:
         self.device_info = device_info
@@ -597,8 +597,8 @@ class KasaCloudChildDevice:
         await self._set_relay(0)
 
 
-class TapoCloudDevice(KasaCloudDevice):
-    """A Tapo plug, driven with Tapo commands through the cloud passthrough.
+class SmartCloudPlug(KasaCloudDevice):
+    """A plug driven with SMART commands through the cloud passthrough.
 
     ``sys_info`` holds the device's ``get_device_info`` reply, whose fields
     differ from Kasa's ``get_sysinfo``, so every property that would read a
@@ -618,10 +618,6 @@ class TapoCloudDevice(KasaCloudDevice):
             "mac": self.mac,
             "model": self.model,
         }
-
-    @property
-    def is_supported(self) -> bool:
-        return self.device_type.upper() in TAPO_SUPPORTED_DEVICE_TYPES
 
     @property
     def is_bulb(self) -> bool:
@@ -692,43 +688,89 @@ class TapoCloudDevice(KasaCloudDevice):
     async def update(self, include_emeter: bool = True) -> None:
         """Refresh cached state. Raises so the coordinator can go unavailable."""
         try:
-            data = await self._send_tapo("get_device_info")
+            data = await self._send_smart("get_device_info")
             if not isinstance(data.get("device_on"), bool):
-                raise KasaCloudError("Tapo get_device_info returned no valid on/off state")
+                raise KasaCloudError(
+                    "SMART get_device_info returned no valid on/off state"
+                )
             self.sys_info = data
         except KasaCloudError:
             self.sys_info = {}
+            self._emeter_realtime = {}
             raise
 
-    async def _send_tapo(self, method: str, params: dict | None = None) -> dict:
+        if include_emeter and self.has_emeter:
+            await self._update_emeter()
+
+    async def _send_smart(self, method: str, params: dict | None = None) -> dict:
         command: dict = {"method": method}
         if params is not None:
             command["params"] = params
         result = await self.client.passthrough(
             self.device_id, command, self.app_server_url
         )
-        return _tapo_result(result, method)
+        return _smart_result(result, method)
 
     async def turn_on(self) -> None:
-        await self._send_tapo("set_device_info", {"device_on": True})
+        await self._send_smart("set_device_info", {"device_on": True})
 
     async def turn_off(self) -> None:
-        await self._send_tapo("set_device_info", {"device_on": False})
+        await self._send_smart("set_device_info", {"device_on": False})
 
     async def set_brightness(self, brightness: int) -> None:
-        raise KasaCloudError("Tapo plugs do not support brightness")
+        raise KasaCloudError("SMART plugs do not support brightness")
 
     async def set_color_temp(self, kelvin: int) -> None:
-        raise KasaCloudError("Tapo plugs do not support colour temperature")
+        raise KasaCloudError("SMART plugs do not support colour temperature")
 
     async def set_hsv(self, hue: int, saturation: int, value: int) -> None:
-        raise KasaCloudError("Tapo plugs do not support colour")
+        raise KasaCloudError("SMART plugs do not support colour")
 
     async def set_led(self, on: bool) -> None:
-        raise KasaCloudError("LED control is not implemented for Tapo plugs")
+        raise KasaCloudError("LED control is not implemented for SMART plugs")
 
     async def reboot(self) -> None:
-        await self._send_tapo("device_reboot", {"delay": 1})
+        await self._send_smart("device_reboot", {"delay": 1})
+
+
+class TapoCloudDevice(SmartCloudPlug):
+    """A SMART plug listed by a Tapo sign-in."""
+
+    @property
+    def is_supported(self) -> bool:
+        return self.device_type.upper() in TAPO_SUPPORTED_DEVICE_TYPES
+
+
+class KasaEP25CloudDevice(SmartCloudPlug):
+    """The SMART variant of the Kasa EP25."""
+
+    has_power_only_emeter = True
+
+    @property
+    def is_supported(self) -> bool:
+        return (
+            self.device_type.upper() == SMART_KASA_PLUG_TYPE
+            and self.model.partition("(")[0].strip().upper() == "EP25"
+        )
+
+    @property
+    def has_emeter(self) -> bool:
+        return True
+
+    async def _update_emeter(self) -> None:
+        self._emeter_realtime = {}
+        try:
+            data = await self._send_smart("get_energy_usage")
+            power_mw = data.get("current_power")
+            if type(power_mw) is not int or power_mw < 0:
+                raise KasaCloudError(
+                    "EP25 get_energy_usage returned no valid power reading"
+                )
+            self._emeter_realtime = {"power_mw": power_mw}
+        except KasaCloudAuthError:
+            raise
+        except KasaCloudError as err:
+            _LOGGER.debug("Energy read failed for %s: %s", self.device_id, err)
 
 
 class KasaCloudClient:
@@ -959,18 +1001,18 @@ class KasaCloudClient:
 
     async def get_devices(self) -> list[KasaCloudDevice]:
         """Return the devices on the account that this client can control."""
-        device_class = (
-            TapoCloudDevice
-            if self._account_type == ACCOUNT_TYPE_TAPO
-            else KasaCloudDevice
-        )
-        devices = [
-            device_class(record, self) for record in await self.fetch_device_records()
-        ]
-
-        supported = [device for device in devices if device.is_supported]
-        for device in devices:
-            if not device.is_supported:
+        supported: list[KasaCloudDevice] = []
+        for record in await self.fetch_device_records():
+            device: KasaCloudDevice
+            if self._account_type == ACCOUNT_TYPE_TAPO:
+                device = TapoCloudDevice(record, self)
+            elif str(record.get("deviceType") or "").upper() == SMART_KASA_PLUG_TYPE:
+                device = KasaEP25CloudDevice(record, self)
+            else:
+                device = KasaCloudDevice(record, self)
+            if device.is_supported:
+                supported.append(device)
+            else:
                 _LOGGER.debug(
                     "Ignoring unsupported device %s (type %r) for this %s sign-in",
                     device.device_id,
