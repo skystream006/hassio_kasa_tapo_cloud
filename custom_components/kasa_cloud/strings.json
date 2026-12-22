@@ -2,8 +2,24 @@
   "config": {
     "step": {
       "user": {
-        "title": "TP-Link Kasa Cloud",
-        "description": "Enter your TP-Link (Kasa) account credentials. Home Assistant will control your devices through TP-Link's cloud, so they do not need to be on your local network.",
+        "title": "TP-Link Cloud",
+        "description": "Choose which TP-Link app's cloud sign-in to use. Kasa and Tapo devices use different protocols, so add one entry for each app whose devices you want to control.",
+        "menu_options": {
+          "kasa": "Kasa account",
+          "tapo": "Tapo account"
+        }
+      },
+      "kasa": {
+        "title": "Kasa sign-in",
+        "description": "Enter the TP-Link account you use in the Kasa app. Home Assistant will control your Kasa plugs, switches, strips and bulbs through TP-Link's cloud, so they do not need to be on your local network.",
+        "data": {
+          "username": "Email",
+          "password": "Password"
+        }
+      },
+      "tapo": {
+        "title": "Tapo sign-in",
+        "description": "Enter the TP-Link account you use in the Tapo app. Tapo plugs are controlled through TP-Link's cloud with Tapo's own commands. Tapo support is experimental: only plugs are added, without energy monitoring.",
         "data": {
           "username": "Email",
           "password": "Password"
@@ -20,7 +36,8 @@
     "error": {
       "cannot_connect": "Could not reach the TP-Link cloud. Check your internet connection and try again.",
       "invalid_auth": "TP-Link rejected these credentials. If they are definitely correct, check whether two-step verification is enabled on the TP-Link account: the legacy cloud API this integration uses cannot complete a 2FA login, and reports it as an \"app version is too old\" error rather than as a 2FA prompt.",
-      "no_devices_found": "No devices found in this TP-Link account. Tapo devices are not supported; only Kasa devices appear here.",
+      "no_devices_found": "No supported devices found for this sign-in. Kasa sign-ins add Kasa plugs, switches, strips and bulbs; Tapo sign-ins add Tapo plugs.",
+      "tapo_unreachable": "Signed in, but could not read state from any Tapo plug through the cloud. Check that the plug is online in the Tapo app. If it is, this cloud connection may not support your plug.",
       "unknown": "Unexpected error. Check the Home Assistant log for details."
     },
     "abort": {

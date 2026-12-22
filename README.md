@@ -1,11 +1,12 @@
 # TP-Link Kasa Cloud for Home Assistant
 
-[![Validate](https://github.com/dgivens/hassio_kasa_cloud/actions/workflows/validate.yml/badge.svg?branch=main)](https://github.com/dgivens/hassio_kasa_cloud/actions/workflows/validate.yml)
-[![License](https://img.shields.io/github/license/dgivens/hassio_kasa_cloud)](LICENSE)
+[![Validate](https://github.com/skystream006/hassio_kasa_tapo_cloud/actions/workflows/validate.yml/badge.svg?branch=main)](https://github.com/skystream006/hassio_kasa_tapo_cloud/actions/workflows/validate.yml)
+[![License](https://img.shields.io/github/license/skystream006/hassio_kasa_tapo_cloud)](LICENSE)
 
-Control TP-Link **Kasa** devices through TP-Link's cloud API, for devices Home
-Assistant cannot reach on the local network — for example a plug or power strip
-at a remote site on someone else's network.
+Control TP-Link **Kasa** devices, and experimentally **Tapo** plugs, through
+TP-Link's cloud API, for devices Home Assistant cannot reach on the local
+network — for example a plug or power strip at a remote site on someone else's
+network.
 
 If your devices *are* reachable locally, use the built-in
 [TP-Link Smart Home integration](https://www.home-assistant.io/integrations/tplink/)
@@ -75,7 +76,7 @@ What that does **not** amount to:
 ### HACS (custom repository)
 
 1. HACS → Integrations → ⋮ → Custom repositories
-2. Add `https://github.com/dgivens/hassio_kasa_cloud`, category **Integration**
+2. Add `https://github.com/skystream006/hassio_kasa_tapo_cloud`, category **Integration**
 3. Install, then restart Home Assistant
 
 Installs are made from the repository source, so what runs is what you can read
@@ -85,8 +86,8 @@ separate artifact from the reviewed source.)
 ### Manual
 
 ```bash
-git clone https://github.com/dgivens/hassio_kasa_cloud
-rsync -a hassio_kasa_cloud/custom_components/kasa_cloud/ \
+git clone https://github.com/skystream006/hassio_kasa_tapo_cloud
+rsync -a hassio_kasa_tapo_cloud/custom_components/kasa_cloud/ \
   /path/to/homeassistant/config/custom_components/kasa_cloud/
 ```
 
@@ -97,8 +98,13 @@ afterwards.
 ## Setup
 
 Settings → Devices & Services → Add Integration → **TP-Link Kasa Cloud**, then
-enter your TP-Link account email and password. Devices in the account are
-discovered automatically. If the password later changes, Home Assistant will
+choose **Kasa account** or **Tapo account** and enter your TP-Link email and
+password. Devices are discovered automatically.
+
+Kasa and Tapo devices speak different protocols, so each sign-in only adds the
+devices that match it. To control both, add the integration twice: once with
+the Kasa sign-in and once with the Tapo sign-in. The same TP-Link email can be
+used for both. If the password later changes, Home Assistant will
 prompt you to re-authenticate rather than silently failing.
 
 ## What you get
@@ -133,11 +139,14 @@ or a group.
 
 ## Known limitations
 
-- **Only Kasa plugs, wall switches, dimmers, strips and bulbs appear.** Your
-  TP-Link account may also hold Tapo devices and cameras — the cloud returns
-  them all — but they use a different protocol that this integration cannot
-  drive, so they are filtered out rather than added as devices that could never
-  work.
+- **Tapo support is experimental and limited to plugs.** A Tapo sign-in adds
+  Tapo plugs (`SMART.TAPOPLUG`) with on/off, reboot, signal strength and
+  overheat state, using Tapo's own commands. It has not been verified against a
+  physical Tapo plug. Setup requires a valid state reply from at least one plug
+  through the cloud; a successful sign-in alone is not enough. Tapo bulbs,
+  strips, hubs and cameras, Tapo energy monitoring and newer Kasa hardware on
+  the Tapo protocol (`SMART.KASAPLUG`) are not supported.
+- A Kasa sign-in adds only Kasa plugs, wall switches, dimmers, strips and bulbs.
 - Cloud polling means state changes made outside Home Assistant take up to
   60 seconds to appear. There is no push.
 - Energy readings on a strip cost one cloud call per outlet per poll.

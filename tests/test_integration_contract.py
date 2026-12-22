@@ -125,15 +125,85 @@ def test_runtime_translations_exist_and_match_strings(translations):
 def test_every_config_flow_step_is_translated(translations):
     config_flow = importlib.import_module("kasa_cloud.config_flow")
     steps = translations["config"]["step"]
-    for step in ("user", "reauth_confirm"):
+    for step in ("user", "kasa", "tapo", "reauth_confirm"):
         assert step in steps, f"missing translation for step {step}"
         assert hasattr(config_flow.KasaCloudConfigFlow, f"async_step_{step}")
+
+
+@pytest.mark.parametrize(
+    ("account_type", "unique_id"),
+    [("kasa", "user@example.com"), ("tapo", "tapo:user@example.com")],
+)
+async def test_each_sign_in_is_stored_with_its_account_type(account_type, unique_id):
+    """Kasa keeps its old unique ID; the same email can also add a Tapo entry."""
+    from unittest.mock import AsyncMock, MagicMock
+
+    config_flow = importlib.import_module("kasa_cloud.config_flow")
+    flow = config_flow.KasaCloudConfigFlow()
+    flow.async_set_unique_id = AsyncMock()
+    flow._abort_if_unique_id_configured = MagicMock()
+    flow._async_check_credentials = AsyncMock(return_value=None)
+    flow.async_create_entry = MagicMock(side_effect=lambda **kwargs: kwargs)
+
+    step = getattr(flow, f"async_step_{account_type}")
+    result = await step({"username": " User@Example.com", "password": "pw"})
+
+    flow.async_set_unique_id.assert_awaited_once_with(unique_id)
+    flow._async_check_credentials.assert_awaited_once_with(
+        " User@Example.com", "pw", account_type
+    )
+    assert result["data"]["account_type"] == account_type
+
+
+@pytest.mark.parametrize(
+    ("data", "account_type"),
+    [({}, "kasa"), ({"account_type": "tapo"}, "tapo")],
+)
+async def test_reauth_signs_in_as_the_entry_account_type(data, account_type):
+    from unittest.mock import AsyncMock, MagicMock
+
+    config_flow = importlib.import_module("kasa_cloud.config_flow")
+    flow = config_flow.KasaCloudConfigFlow()
+    entry = MagicMock(data={"username": "user@example.com", "password": "old", **data})
+    flow._get_reauth_entry = MagicMock(return_value=entry)
+    flow._async_check_credentials = AsyncMock(return_value=None)
+    flow.async_update_reload_and_abort = MagicMock()
+
+    await flow.async_step_reauth_confirm({"password": "new"})
+
+    flow._async_check_credentials.assert_awaited_once_with(
+        "user@example.com", "new", account_type, verify_device=False
+    )
+
+
+@pytest.mark.parametrize("second_plug_online", [False, True])
+async def test_tapo_setup_requires_a_readable_plug(monkeypatch, second_plug_online):
+    from unittest.mock import AsyncMock, MagicMock
+
+    config_flow = importlib.import_module("kasa_cloud.config_flow")
+    offline = config_flow.KasaCloudError("Device is offline")
+    first = MagicMock(device_id="first", update=AsyncMock(side_effect=offline))
+    second = MagicMock(
+        device_id="second",
+        update=AsyncMock(side_effect=None if second_plug_online else offline),
+    )
+    client = MagicMock(get_devices=AsyncMock(return_value=[first, second]))
+    monkeypatch.setattr(config_flow, "KasaCloudClient", MagicMock(return_value=client))
+    monkeypatch.setattr(config_flow, "async_get_clientsession", MagicMock())
+    flow = config_flow.KasaCloudConfigFlow()
+    flow.hass = MagicMock()
+
+    error = await flow._async_check_credentials("user@example.com", "pw", "tapo")
+
+    assert error == (None if second_plug_online else "tapo_unreachable")
+    first.update.assert_awaited_once_with(include_emeter=False)
+    second.update.assert_awaited_once_with(include_emeter=False)
 
 
 def test_every_error_key_used_by_the_flow_is_translated(translations):
     source = (COMPONENT / "config_flow.py").read_text()
     declared = set(translations["config"]["error"])
-    for key in ("cannot_connect", "invalid_auth", "no_devices_found", "unknown"):
+    for key in ("cannot_connect", "invalid_auth", "no_devices_found", "tapo_unreachable", "unknown"):
         assert f'"{key}"' in source, f"{key} unused by config_flow"
         assert key in declared, f"{key} has no translation"
 

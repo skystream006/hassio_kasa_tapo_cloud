@@ -10,8 +10,13 @@ from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
-from .cloud_api import KasaCloudAuthError, KasaCloudClient, KasaCloudError
-from .const import CONF_TERMINAL_UUID, DOMAIN
+from .cloud_api import (
+    ACCOUNT_TYPE_KASA,
+    KasaCloudAuthError,
+    KasaCloudClient,
+    KasaCloudError,
+)
+from .const import CONF_ACCOUNT_TYPE, CONF_TERMINAL_UUID, DOMAIN
 from .coordinator import KasaDataUpdateCoordinator
 
 _LOGGER = logging.getLogger(__name__)
@@ -36,6 +41,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: KasaConfigEntry) -> bool
         entry.data[CONF_PASSWORD],
         async_get_clientsession(hass),
         terminal_uuid=entry.data.get(CONF_TERMINAL_UUID),
+        account_type=entry.data.get(CONF_ACCOUNT_TYPE, ACCOUNT_TYPE_KASA),
     )
 
     # Persist the terminal UUID so the TP-Link account does not accumulate a

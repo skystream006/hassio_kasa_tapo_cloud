@@ -38,9 +38,15 @@ ALLOWED_HOST_SUFFIX = ".tplinkcloud.com"
 # Give up rather than keep submitting credentials that are being refused.
 MAX_CONSECUTIVE_LOGIN_FAILURES = 3
 
+ACCOUNT_TYPE_KASA = "kasa"
+ACCOUNT_TYPE_TAPO = "tapo"
+
 # Reference clients identify as the Android app; a bare "Kasa" is accepted
 # today but is not what any published implementation sends.
 APP_TYPE = "Kasa_Android"
+TAPO_APP_TYPE = "Tapo_Android"
+
+APP_TYPES = {ACCOUNT_TYPE_KASA: APP_TYPE, ACCOUNT_TYPE_TAPO: TAPO_APP_TYPE}
 
 REQUEST_TIMEOUT = 15
 
@@ -75,6 +81,9 @@ SUPPORTED_DEVICE_TYPES = frozenset(
         "IOT.SMARTBULB",
     }
 )
+
+# Tapo sign-ins drive these with Tapo's method-based commands instead.
+TAPO_SUPPORTED_DEVICE_TYPES = frozenset({"SMART.TAPOPLUG"})
 
 
 class KasaCloudError(Exception):
@@ -171,6 +180,27 @@ def _payload_section(result: dict, service: str, method: str) -> dict:
             f"Device rejected {service}.{method} (err_code={err_code}{detail})"
         )
     return section
+
+
+def _tapo_result(result: dict, method: str) -> dict:
+    """Pull the device's ``result`` out of a Tapo passthrough reply."""
+    outer = result.get("result") if isinstance(result, dict) else None
+    response_data = outer.get("responseData") if isinstance(outer, dict) else None
+    if isinstance(response_data, str):
+        try:
+            response_data = json.loads(response_data)
+        except ValueError as err:
+            raise KasaCloudError("Malformed responseData from TP-Link cloud") from err
+    if not isinstance(response_data, dict):
+        raise KasaCloudError(f"Missing Tapo device response for {method}")
+
+    err_code = response_data.get("error_code")
+    if type(err_code) is not int:
+        raise KasaCloudError(f"Missing or invalid Tapo device status for {method}")
+    if err_code != 0:
+        raise KasaCloudError(f"Device rejected {method} (error_code={err_code})")
+    section = response_data.get("result")
+    return section if isinstance(section, dict) else {}
 
 
 class KasaCloudDevice:
@@ -567,6 +597,140 @@ class KasaCloudChildDevice:
         await self._set_relay(0)
 
 
+class TapoCloudDevice(KasaCloudDevice):
+    """A Tapo plug, driven with Tapo commands through the cloud passthrough.
+
+    ``sys_info`` holds the device's ``get_device_info`` reply, whose fields
+    differ from Kasa's ``get_sysinfo``, so every property that would read a
+    Kasa field is overridden here.
+    """
+
+    @property
+    def alias(self) -> str:
+        raw = self.sys_info.get("nickname") or self.device_info.get("alias") or ""
+        return _decode_alias(raw)
+
+    @property
+    def hw_info(self) -> dict:
+        return {
+            "sw_ver": self.sys_info.get("fw_ver"),
+            "hw_ver": self.sys_info.get("hw_ver"),
+            "mac": self.mac,
+            "model": self.model,
+        }
+
+    @property
+    def is_supported(self) -> bool:
+        return self.device_type.upper() in TAPO_SUPPORTED_DEVICE_TYPES
+
+    @property
+    def is_bulb(self) -> bool:
+        return False
+
+    @property
+    def is_plug(self) -> bool:
+        return True
+
+    @property
+    def is_wall_switch(self) -> bool:
+        return False
+
+    @property
+    def is_dimmable(self) -> bool:
+        return False
+
+    @property
+    def is_variable_color_temp(self) -> bool:
+        return False
+
+    @property
+    def is_color(self) -> bool:
+        return False
+
+    @property
+    def has_emeter(self) -> bool:
+        return False
+
+    @property
+    def has_children(self) -> bool:
+        return False
+
+    @property
+    def children(self) -> list[KasaCloudChildDevice]:
+        return []
+
+    @property
+    def is_on(self) -> bool | None:
+        state = self.sys_info.get("device_on")
+        return state if isinstance(state, bool) else None
+
+    @property
+    def brightness(self) -> int | None:
+        return None
+
+    @property
+    def color_temp(self) -> int | None:
+        return None
+
+    @property
+    def hsv(self) -> tuple[int, int, int] | None:
+        return None
+
+    @property
+    def rssi(self) -> int | None:
+        return _as_int(self.sys_info.get("rssi"))
+
+    @property
+    def overheated(self) -> bool | None:
+        raw = self.sys_info.get("overheated")
+        return raw if isinstance(raw, bool) else None
+
+    @property
+    def led_status(self) -> bool | None:
+        return None
+
+    async def update(self, include_emeter: bool = True) -> None:
+        """Refresh cached state. Raises so the coordinator can go unavailable."""
+        try:
+            data = await self._send_tapo("get_device_info")
+            if not isinstance(data.get("device_on"), bool):
+                raise KasaCloudError("Tapo get_device_info returned no valid on/off state")
+            self.sys_info = data
+        except KasaCloudError:
+            self.sys_info = {}
+            raise
+
+    async def _send_tapo(self, method: str, params: dict | None = None) -> dict:
+        command: dict = {"method": method}
+        if params is not None:
+            command["params"] = params
+        result = await self.client.passthrough(
+            self.device_id, command, self.app_server_url
+        )
+        return _tapo_result(result, method)
+
+    async def turn_on(self) -> None:
+        await self._send_tapo("set_device_info", {"device_on": True})
+
+    async def turn_off(self) -> None:
+        await self._send_tapo("set_device_info", {"device_on": False})
+
+    async def set_brightness(self, brightness: int) -> None:
+        raise KasaCloudError("Tapo plugs do not support brightness")
+
+    async def set_color_temp(self, kelvin: int) -> None:
+        raise KasaCloudError("Tapo plugs do not support colour temperature")
+
+    async def set_hsv(self, hue: int, saturation: int, value: int) -> None:
+        raise KasaCloudError("Tapo plugs do not support colour")
+
+    async def set_led(self, on: bool) -> None:
+        raise KasaCloudError("LED control is not implemented for Tapo plugs")
+
+    async def reboot(self) -> None:
+        await self._send_tapo("device_reboot", {"delay": 1})
+
+
 class KasaCloudClient:
     """Authenticated client for the Kasa cloud."""
 
@@ -576,10 +740,14 @@ class KasaCloudClient:
         password: str,
         session: aiohttp.ClientSession,
         terminal_uuid: str | None = None,
+        account_type: str = ACCOUNT_TYPE_KASA,
     ) -> None:
+        if account_type not in APP_TYPES:
+            raise ValueError(f"Unknown TP-Link account type {account_type!r}")
         self._username = username
         self._password = password
         self._session = session
+        self._account_type = account_type
         # Stable across restarts when persisted by the caller, so the account
         # does not accumulate a new "terminal" on every Home Assistant boot.
         self._terminal_uuid = terminal_uuid or str(uuid.uuid4())
@@ -596,6 +764,10 @@ class KasaCloudClient:
     @property
     def terminal_uuid(self) -> str:
         return self._terminal_uuid
+
+    @property
+    def account_type(self) -> str:
+        return self._account_type
 
     def _endpoint(self, url_override: str | None) -> URL:
         """Resolve the request URL, refusing anything not clearly TP-Link's.
@@ -718,7 +890,7 @@ class KasaCloudClient:
         data = await self._call(
             "login",
             {
-                "appType": APP_TYPE,
+                "appType": APP_TYPES[self._account_type],
                 "cloudUserName": self._username,
                 "cloudPassword": self._password,
                 "terminalUUID": self._terminal_uuid,
@@ -787,18 +959,23 @@ class KasaCloudClient:
 
     async def get_devices(self) -> list[KasaCloudDevice]:
         """Return the devices on the account that this client can control."""
+        device_class = (
+            TapoCloudDevice
+            if self._account_type == ACCOUNT_TYPE_TAPO
+            else KasaCloudDevice
+        )
         devices = [
-            KasaCloudDevice(record, self) for record in await self.fetch_device_records()
+            device_class(record, self) for record in await self.fetch_device_records()
         ]
 
         supported = [device for device in devices if device.is_supported]
         for device in devices:
             if not device.is_supported:
                 _LOGGER.debug(
-                    "Ignoring unsupported device %s (type %r): this integration "
-                    "only handles legacy Kasa plugs, switches and bulbs",
+                    "Ignoring unsupported device %s (type %r) for this %s sign-in",
                     device.device_id,
                     device.device_type,
+                    self._account_type,
                 )
         return supported
 

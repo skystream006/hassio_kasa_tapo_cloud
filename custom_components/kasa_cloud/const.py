@@ -5,6 +5,10 @@ DOMAIN = "kasa_cloud"
 # Persisted so the account does not register a new "terminal" on every restart.
 CONF_TERMINAL_UUID = "terminal_uuid"
 
+# Which TP-Link app identity to sign in as. Entries created before this option
+# existed have no value and are Kasa sign-ins.
+CONF_ACCOUNT_TYPE = "account_type"
+
 # Seconds between device polls. This is a rate-limited consumer cloud API, not
 # a local device: TP-Link is known to throttle and temporarily blacklist
 # accounts that poll aggressively, and published guidance is minutes, not

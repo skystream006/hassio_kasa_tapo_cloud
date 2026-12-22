@@ -910,6 +910,164 @@ async def test_unsupported_devices_are_dropped_from_get_devices():
 
 
 # --------------------------------------------------------------------------
+# Tapo sign-in: Tapo devices get Tapo commands, never Kasa ones
+# --------------------------------------------------------------------------
+
+TapoCloudDevice = cloud_api.TapoCloudDevice
+
+MIXED_DEVICE_LIST = {
+    "error_code": 0,
+    "result": {
+        "deviceList": [
+            {"deviceId": "STRIP", "deviceType": "IOT.SMARTPLUGSWITCH"},
+            {
+                "deviceId": "TAPO",
+                "deviceType": "SMART.TAPOPLUG",
+                "deviceModel": "P100",
+                "appServerUrl": "https://use1-wap.tplinkcloud.com",
+                "status": 1,
+            },
+            {"deviceId": "BULB", "deviceType": "SMART.TAPOBULB"},
+            {"deviceId": "CAM", "deviceType": "SMART.IPCAMERA"},
+        ]
+    },
+}
+
+
+def tapo_response(result: dict | None = None, error_code: int = 0) -> dict:
+    reply = {"error_code": error_code}
+    if result is not None:
+        reply["result"] = result
+    return {"error_code": 0, "result": {"responseData": json.dumps(reply)}}
+
+
+def make_tapo_client(handler) -> tuple[KasaCloudClient, FakeSession]:
+    session = FakeSession(handler)
+    client = KasaCloudClient(
+        "user@example.com", "pw", session=session, account_type="tapo"
+    )
+    return client, session
+
+
+@pytest.mark.parametrize(
+    ("account_type", "app_type", "device_ids"),
+    [("kasa", "Kasa_Android", ["STRIP"]), ("tapo", "Tapo_Android", ["TAPO"])],
+)
+async def test_each_sign_in_uses_its_app_and_keeps_only_its_devices(
+    account_type, app_type, device_ids
+):
+    def handler(url, payload):
+        if payload["method"] == "login":
+            return FakeResponse(LOGIN_OK, url=url)
+        return FakeResponse(MIXED_DEVICE_LIST, url=url)
+
+    session = FakeSession(handler)
+    client = KasaCloudClient(
+        "user@example.com", "pw", session=session, account_type=account_type
+    )
+
+    devices = await client.get_devices()
+
+    assert session.requests[0]["json"]["params"]["appType"] == app_type
+    assert [device.device_id for device in devices] == device_ids
+
+
+def test_unknown_account_type_is_refused():
+    with pytest.raises(ValueError):
+        KasaCloudClient("user@example.com", "pw", session=None, account_type="hue")
+
+
+async def test_tapo_plug_is_polled_and_switched_with_tapo_commands():
+    def handler(url, payload):
+        if payload["method"] == "login":
+            return FakeResponse(LOGIN_OK, url=url)
+        if payload["method"] == "getDeviceList":
+            return FakeResponse(MIXED_DEVICE_LIST, url=url)
+        command = json.loads(payload["params"]["requestData"])
+        if command["method"] == "get_device_info":
+            return FakeResponse(
+                tapo_response(
+                    {
+                        "device_on": True,
+                        "nickname": "S2l0Y2hlbg==",  # "Kitchen"
+                        "fw_ver": "1.2.3",
+                        "rssi": -50,
+                    }
+                ),
+                url=url,
+            )
+        return FakeResponse(tapo_response(), url=url)
+
+    client, session = make_tapo_client(handler)
+    (plug,) = await client.get_devices()
+
+    await plug.update()
+    await plug.turn_off()
+
+    assert isinstance(plug, TapoCloudDevice)
+    assert plug.is_on is True
+    assert plug.alias == "Kitchen"
+    assert plug.hw_info["sw_ver"] == "1.2.3"
+    assert plug.rssi == -50
+    assert not (plug.is_bulb or plug.has_children or plug.has_emeter)
+    assert plug.led_status is None
+
+    passthroughs = [r for r in session.requests if r["json"]["method"] == "passthrough"]
+    assert [json.loads(r["json"]["params"]["requestData"]) for r in passthroughs] == [
+        {"method": "get_device_info"},
+        {"method": "set_device_info", "params": {"device_on": False}},
+    ]
+    assert all(r["url"].startswith("https://use1-wap.tplinkcloud.com") for r in passthroughs)
+
+
+async def test_tapo_device_rejection_raises_and_clears_state():
+    def handler(url, payload):
+        if payload["method"] == "login":
+            return FakeResponse(LOGIN_OK, url=url)
+        return FakeResponse(tapo_response(error_code=-1008), url=url)
+
+    client, _ = make_tapo_client(handler)
+    plug = TapoCloudDevice({"deviceId": "TAPO", "deviceType": "SMART.TAPOPLUG"}, client)
+    plug.sys_info = {"device_on": True}
+
+    with pytest.raises(KasaCloudError, match="-1008"):
+        await plug.update()
+    assert plug.sys_info == {}
+    assert plug.is_on is None
+
+    with pytest.raises(KasaCloudError, match="-1008"):
+        await plug.turn_on()
+
+
+async def test_tapo_does_not_treat_a_kasa_reply_as_a_successful_write():
+    def handler(url, payload):
+        if payload["method"] == "login":
+            return FakeResponse(LOGIN_OK, url=url)
+        return FakeResponse(sysinfo_response({"relay_state": 1}), url=url)
+
+    client, _ = make_tapo_client(handler)
+    plug = TapoCloudDevice({"deviceId": "TAPO"}, client)
+
+    with pytest.raises(KasaCloudError, match="Tapo device status"):
+        await plug.turn_on()
+
+
+async def test_tapo_rejects_a_state_reply_without_a_boolean_on_off_value():
+    def handler(url, payload):
+        if payload["method"] == "login":
+            return FakeResponse(LOGIN_OK, url=url)
+        return FakeResponse(tapo_response({"device_on": "false"}), url=url)
+
+    client, _ = make_tapo_client(handler)
+    plug = TapoCloudDevice({"deviceId": "TAPO"}, client)
+    plug.sys_info = {"device_on": True}
+
+    with pytest.raises(KasaCloudError, match="no valid on/off state"):
+        await plug.update()
+    assert plug.is_on is None
+
+
+# --------------------------------------------------------------------------
 # Robustness against partial cloud payloads
 # --------------------------------------------------------------------------
 
