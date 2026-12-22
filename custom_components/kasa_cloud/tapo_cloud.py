@@ -111,19 +111,37 @@ def _path_id(device_id: object) -> str:
     return device_id
 
 
-def _find_power(value: object, depth: int = 3) -> float | None:
-    """Find ``current_power`` in a usage reply, however deeply it is wrapped."""
+def _find_reading(value: object, key: str, depth: int = 3) -> int | float | None:
+    """Find a non-negative, finite reading in a wrapped usage reply."""
     if not isinstance(value, dict):
         return None
-    power = value.get("current_power")
-    if type(power) in (int, float) and 0 <= power < float("inf"):
-        return power
+    reading = value.get(key)
+    if type(reading) in (int, float) and 0 <= reading < float("inf"):
+        return reading
+    if key in value:
+        _LOGGER.debug("Invalid energy reading for %s", key)
     if depth:
         for child in value.values():
-            found = _find_power(child, depth - 1)
+            found = _find_reading(child, key, depth - 1)
             if found is not None:
                 return found
     return None
+
+
+def energy_readings(data: object) -> dict[str, int | float]:
+    """Normalize SMART power (mW) and daily/monthly consumption (Wh)."""
+    readings: dict[str, int | float] = {}
+    for source, target in (
+        ("current_power", "power_mw"),
+        ("today_energy", "today_wh"),
+        ("month_energy", "month_wh"),
+    ):
+        value = _find_reading(data, source)
+        if value is not None:
+            readings[target] = value
+    if not readings:
+        raise IotCloudError("it returned no valid energy readings")
+    return readings
 
 
 class TapoIotCloud:
@@ -309,7 +327,17 @@ class TapoIotCloud:
         # get_energy_usage answers in milliwatts, get_current_power in watts.
         for method, scale in (("get_energy_usage", 1), ("get_current_power", 1000)):
             data = await self._request("POST", server, path, body={"method": method})
-            power = _find_power(data)
+            power = _find_reading(data, "current_power")
             if power is not None:
                 return round(power * scale)
         raise IotCloudError("it returned no power reading")
+
+    async def energy_usage(self, server: str, device_id: str) -> dict[str, int | float]:
+        """Read power and daily/monthly consumption from a metered SMART plug."""
+        data = await self._request(
+            "POST",
+            server,
+            f"/v1/things/{_path_id(device_id)}/usage",
+            body={"method": "get_energy_usage"},
+        )
+        return energy_readings(data)

@@ -31,7 +31,7 @@ from collections.abc import Iterator
 import aiohttp
 from yarl import URL
 
-from .tapo_cloud import IotCloudError, TapoIotCloud, iot_server
+from .tapo_cloud import IotCloudError, TapoIotCloud, energy_readings, iot_server
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -238,7 +238,7 @@ def _smart_result(result: dict, method: str) -> dict:
 class KasaCloudDevice:
     """A device as seen through the Kasa cloud."""
 
-    has_power_only_emeter = False
+    emeter_sensor_keys = frozenset({"power", "voltage", "current", "total_energy"})
 
     def __init__(self, device_info: dict, client: KasaCloudClient) -> None:
         self.device_info = device_info
@@ -755,6 +755,28 @@ class SmartCloudPlug(KasaCloudDevice):
         if include_emeter and self.has_emeter:
             await self._update_emeter()
 
+    async def _update_emeter(self) -> None:
+        self._emeter_realtime = {}
+        try:
+            self._emeter_realtime = await self._read_emeter_data()
+        except KasaCloudAuthError:
+            raise
+        except KasaCloudError as err:
+            _LOGGER.debug("Energy read failed for %s: %s", self.device_id, err)
+
+    async def _read_emeter_data(self) -> dict[str, int | float]:
+        if not self._use_passthrough:
+            with _iot_errors():
+                power = await self.client.iot.current_power_mw(
+                    self._iot_server(), self.device_id
+                )
+            return {"power_mw": power}
+        data = await self._send_smart("get_energy_usage")
+        power_mw = data.get("current_power")
+        if type(power_mw) is not int or power_mw < 0:
+            raise KasaCloudError("SMART get_energy_usage returned no valid power reading")
+        return {"power_mw": power_mw}
+
     async def _read_state(self) -> dict:
         """Try the path that last reached the plug, then the other one."""
         paths = [False, True]
@@ -884,15 +906,31 @@ class SmartCloudPlug(KasaCloudDevice):
 class TapoCloudDevice(SmartCloudPlug):
     """A SMART plug listed by a Tapo sign-in."""
 
+    emeter_sensor_keys = frozenset({"power", "today_energy", "month_energy"})
+
     @property
     def is_supported(self) -> bool:
         return self.device_type.upper() in TAPO_SUPPORTED_DEVICE_TYPES
+
+    @property
+    def has_emeter(self) -> bool:
+        return self.model.partition("(")[0].strip().upper() == "P115"
+
+    async def _read_emeter_data(self) -> dict[str, int | float]:
+        if not self._use_passthrough:
+            with _iot_errors():
+                return await self.client.iot.energy_usage(
+                    self._iot_server(), self.device_id
+                )
+        data = await self._send_smart("get_energy_usage")
+        with _iot_errors():
+            return energy_readings(data)
 
 
 class KasaEP25CloudDevice(SmartCloudPlug):
     """The SMART variant of the Kasa EP25."""
 
-    has_power_only_emeter = True
+    emeter_sensor_keys = frozenset({"power"})
 
     @property
     def is_supported(self) -> bool:
@@ -904,27 +942,6 @@ class KasaEP25CloudDevice(SmartCloudPlug):
     @property
     def has_emeter(self) -> bool:
         return True
-
-    async def _update_emeter(self) -> None:
-        self._emeter_realtime = {}
-        try:
-            self._emeter_realtime = {"power_mw": await self._read_power_mw()}
-        except KasaCloudAuthError:
-            raise
-        except KasaCloudError as err:
-            _LOGGER.debug("Energy read failed for %s: %s", self.device_id, err)
-
-    async def _read_power_mw(self) -> int:
-        if not self._use_passthrough:
-            with _iot_errors():
-                return await self.client.iot.current_power_mw(
-                    self._iot_server(), self.device_id
-                )
-        data = await self._send_smart("get_energy_usage")
-        power_mw = data.get("current_power")
-        if type(power_mw) is not int or power_mw < 0:
-            raise KasaCloudError("EP25 get_energy_usage returned no valid power reading")
-        return power_mw
 
 
 class KasaCloudClient:

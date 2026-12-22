@@ -113,7 +113,7 @@ prompt you to re-authenticate rather than silently failing.
 | Platform | Entities |
 |---|---|
 | `switch` | One per plug or wall switch; one per outlet on a power strip. Status LED toggle where the device reports one. |
-| `sensor` | Energy monitoring (power, voltage, current, total) on metered hardware — per outlet on an HS300. Wi-Fi signal strength (disabled by default). |
+| `sensor` | Energy monitoring (power, voltage, current, total) on metered Kasa hardware — per outlet on an HS300. Tapo P115: power, today's energy, and this month's energy. Wi-Fi signal strength (disabled by default). |
 | `binary_sensor` | Cloud reachability; overheat state where the device reports it. |
 | `button` | Reboot (disabled by default — on a strip it power-cycles every outlet). |
 | `light` | Bulbs and wall dimmers: on/off, brightness, colour temperature, colour. |
@@ -138,13 +138,28 @@ master relay, so such an entity cannot report a truthful state when outlets
 differ. To switch everything at once, target the outlet switches from a script
 or a group.
 
+### Tapo P115 energy monitoring
+
+Add the P115 through **Tapo account**. It exposes current power in W and
+today's / this month's consumption in kWh. Energy readings refresh every five
+minutes, separately from on/off state. The consumption sensors support Home
+Assistant's Energy dashboard; choose one of the two, not both for the same
+plug, to avoid double-counting. Daily and monthly counters reset according to
+the plug's clock, and Home Assistant treats a decrease as a new meter cycle.
+
+If an energy read fails, its readings become unknown without disabling the
+plug's switch. Missing fields are not replaced with zero. Voltage, current,
+and lifetime consumption are not exposed for the P115.
+Reload the integration after updating to create the new sensors.
+
 ## Known limitations
 
 - **Tapo support is experimental and limited to plugs.** A Tapo sign-in adds
   Tapo plugs (`SMART.TAPOPLUG`) with on/off. It has not been verified against a
   physical Tapo plug. Setup requires a valid state reply from at least one plug
   through the cloud; a successful sign-in alone is not enough. Tapo bulbs,
-  strips, hubs and cameras, and Tapo energy monitoring are not supported.
+  strips, hubs and cameras are not supported. Energy monitoring is implemented
+  for the P115 only and remains unverified on physical hardware.
 - Add the **Kasa EP25** via **Kasa account**. The legacy EP25
   (`IOT.SMARTPLUGSWITCH`) uses the existing switch and energy sensors. The
   SMART EP25 (`SMART.KASAPLUG`) has experimental on/off and live power

@@ -1070,6 +1070,100 @@ async def test_tapo_plug_is_polled_and_switched_with_tapo_commands():
     )
 
 
+@pytest.mark.parametrize(
+    ("model", "metered"),
+    [
+        ("P115", True),
+        ("P115(US)", True),
+        ("p115(eu)", True),
+        ("P100", False),
+        ("P115M", False),
+        ("P1150", False),
+        ("", False),
+    ],
+)
+def test_tapo_energy_monitoring_is_limited_to_p115(model, metered):
+    client, _ = make_tapo_client(lambda url, payload: None)
+    plug = TapoCloudDevice({"deviceId": "TAPO", "deviceModel": model}, client)
+    assert plug.has_emeter is metered
+
+
+async def test_p115_energy_over_passthrough_resets_and_clears_failed_reads(caplog):
+    replies = iter(
+        [
+            smart_response(
+                {"current_power": 26219, "today_energy": 1234, "month_energy": 45678}
+            ),
+            smart_response({"current_power": 0, "today_energy": 0, "month_energy": 0}),
+            smart_response(error_code=-1008),
+        ]
+    )
+
+    def handler(url, payload):
+        if payload["method"] == "login":
+            return FakeResponse(LOGIN_OK, url=url)
+        command = json.loads(payload["params"]["requestData"])
+        if command["method"] == "get_device_info":
+            return FakeResponse(smart_response({"device_on": True}), url=url)
+        assert command["method"] == "get_energy_usage"
+        return FakeResponse(next(replies), url=url)
+
+    client, session = make_tapo_client(handler)
+    plug = TapoCloudDevice(
+        {
+            "deviceId": "TAPO",
+            "deviceModel": "P115(US)",
+            "appServerUrl": "https://use1-wap.tplinkcloud.com",
+        },
+        client,
+    )
+
+    await plug.update()
+    assert plug.emeter_realtime == {
+        "power_mw": 26219, "today_wh": 1234, "month_wh": 45678
+    }
+    await plug.update(include_emeter=False)
+    assert plug.emeter_realtime["today_wh"] == 1234
+    await plug.update()
+    assert plug.emeter_realtime == {"power_mw": 0, "today_wh": 0, "month_wh": 0}
+    with caplog.at_level("DEBUG", logger=cloud_api.__name__):
+        await plug.update()
+    assert plug.emeter_realtime == {}
+    assert plug.is_on is True
+    assert "Energy read failed" in caplog.text
+    methods = [
+        json.loads(request["json"]["params"]["requestData"])["method"]
+        for request in session.requests
+        if request["json"]["method"] == "passthrough"
+    ]
+    assert methods.count("get_device_info") == 4
+    assert methods.count("get_energy_usage") == 3
+
+
+async def test_p115_energy_auth_failure_is_not_swallowed():
+    logins = 0
+
+    def handler(url, payload):
+        nonlocal logins
+        if payload["method"] == "login":
+            logins += 1
+            return FakeResponse(LOGIN_OK if logins == 1 else {"error_code": -20601}, url=url)
+        command = json.loads(payload["params"]["requestData"])
+        if command["method"] == "get_device_info":
+            return FakeResponse(smart_response({"device_on": True}), url=url)
+        assert command["method"] == "get_energy_usage"
+        return FakeResponse({"error_code": -20651}, url=url)
+
+    client, _ = make_tapo_client(handler)
+    plug = TapoCloudDevice({"deviceId": "TAPO", "deviceModel": "P115"}, client)
+    plug._emeter_realtime = {"today_wh": 123}
+
+    with pytest.raises(KasaCloudAuthError):
+        await plug.update()
+    assert plug.emeter_realtime == {}
+    assert logins == 2
+
+
 async def test_tapo_device_rejection_raises_and_clears_state():
     def handler(url, payload):
         if payload["method"] == "login":
@@ -1397,6 +1491,59 @@ async def test_iot_power_in_watts_is_converted_to_milliwatts():
     await plug.update()
 
     assert plug.emeter_realtime == {"power_mw": 12000}
+
+
+@pytest.mark.parametrize("wrapped", [False, True])
+async def test_p115_energy_is_read_through_the_iot_cloud(wrapped):
+    readings = {"current_power": 26219, "today_energy": 1234, "month_energy": 45678}
+    data = (
+        {"result": {"get_energy_usage": {"energy_usage": readings}}}
+        if wrapped else readings
+    )
+    iot = FakeIot(usage={"get_energy_usage": data})
+    plug, session = iot_plug(iot)
+    plug.device_info["deviceModel"] = "P115(EU)"
+
+    await plug.update()
+
+    assert plug.emeter_realtime == {
+        "power_mw": 26219, "today_wh": 1234, "month_wh": 45678
+    }
+    await plug.update(include_emeter=False)
+    assert sum(request["url"].endswith("/usage") for request in session.iot_requests) == 1
+    assert "passthrough" not in session.methods_called
+
+
+@pytest.mark.parametrize("bad_reading", [None, True, -1, "12", float("nan"), float("inf")])
+async def test_p115_invalid_or_missing_fields_do_not_become_zero(bad_reading):
+    readings = {
+        "current_power": bad_reading, "today_energy": 0, "month_energy": bad_reading
+    }
+    iot = FakeIot(usage={"get_energy_usage": {"energy_usage": readings}})
+    plug, _ = iot_plug(iot)
+    plug.device_info["deviceModel"] = "P115"
+    plug._emeter_realtime = {"power_mw": 26219, "today_wh": 1234, "month_wh": 45678}
+
+    await plug.update()
+
+    assert plug.emeter_realtime == {"today_wh": 0}
+    assert plug.is_on is False
+
+
+@pytest.mark.parametrize("reply", [{}, {"code": 123, "message": "Unavailable"}])
+async def test_p115_iot_energy_failure_keeps_switch_state_but_not_old_readings(reply, caplog):
+    iot = FakeIot(usage={"get_energy_usage": reply})
+    plug, _ = iot_plug(iot)
+    plug.device_info["deviceModel"] = "P115"
+    plug._emeter_realtime = {"today_wh": 1234}
+
+    with caplog.at_level("DEBUG", logger=cloud_api.__name__):
+        await plug.update()
+
+    assert plug.emeter_realtime == {}
+    assert plug.is_on is False
+    assert plug.is_connected is True
+    assert "Energy read failed" in caplog.text
 
 
 async def test_refused_iot_token_is_renewed_once_not_on_every_poll():

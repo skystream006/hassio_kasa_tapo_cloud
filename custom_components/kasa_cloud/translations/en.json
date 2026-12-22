@@ -19,7 +19,7 @@
       },
       "tapo": {
         "title": "Tapo sign-in",
-        "description": "Enter the TP-Link account you use in the Tapo app. Tapo plugs are controlled through the TP-Link cloud that the Tapo app uses. Tapo support is experimental: only plugs are added, without energy monitoring.",
+        "description": "Enter the TP-Link account you use in the Tapo app. Tapo plugs are controlled through the TP-Link cloud that the Tapo app uses. Tapo support is experimental: only plugs are added, with power and daily/monthly energy readings on the P115.",
         "data": {
           "username": "Email",
           "password": "Password"
@@ -52,6 +52,8 @@
       "voltage": { "name": "Voltage" },
       "current": { "name": "Current" },
       "total_energy": { "name": "Total consumption" },
+      "today_energy": { "name": "Today's consumption" },
+      "month_energy": { "name": "This month's consumption" },
       "rssi": { "name": "Signal strength" }
     }
   }

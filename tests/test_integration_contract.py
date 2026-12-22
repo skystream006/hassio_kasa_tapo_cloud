@@ -246,6 +246,70 @@ async def test_smart_ep25_exposes_watts_without_unsupported_emeter_sensors():
     }
 
 
+@pytest.mark.parametrize(
+    ("model", "device_type", "expected"),
+    [
+        (
+            "P115(US)",
+            "SMART.TAPOPLUG",
+            {"power": 26.2, "today_energy": 1.234, "month_energy": 45.678},
+        ),
+        ("P100", "SMART.TAPOPLUG", {}),
+        (
+            "HS110",
+            "IOT.SMARTPLUGSWITCH",
+            {"power": 26.2, "voltage": 120.5, "current": 0.218, "total_energy": 56.789},
+        ),
+    ],
+)
+async def test_plugs_expose_only_their_supported_energy_sensors(model, device_type, expected):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    cloud = importlib.import_module("kasa_cloud.cloud_api")
+    sensor = importlib.import_module("kasa_cloud.sensor")
+    client = cloud.KasaCloudClient("user@example.com", "pw", Mock())
+    device_class = (
+        cloud.TapoCloudDevice
+        if device_type == "SMART.TAPOPLUG" else cloud.KasaCloudDevice
+    )
+    plug = device_class(
+        {"deviceId": "plug", "deviceModel": model, "deviceType": device_type}, client
+    )
+    plug.sys_info = {"device_on": True, "relay_state": 1, "rssi": -45}
+    plug._emeter_realtime = {
+        "power_mw": 26219, "today_wh": 1234, "month_wh": 45678,
+        "voltage_mv": 120500, "current_ma": 218, "total_wh": 56789,
+    }
+    coordinator = SimpleNamespace(data={"plug": plug})
+    entities = []
+
+    await sensor.async_setup_entry(
+        None, SimpleNamespace(runtime_data=coordinator), entities.extend
+    )
+    assert {entity.entity_description.key: entity.native_value for entity in entities} == {
+        **expected, "rssi": -45
+    }
+
+    if model == "P115(US)":
+        from homeassistant.components.sensor import SensorDeviceClass, SensorStateClass
+        from homeassistant.const import UnitOfEnergy
+
+        energy_entities = [
+            entity for entity in entities
+            if entity.entity_description.key in ("today_energy", "month_energy")
+        ]
+        for entity in energy_entities:
+            description = entity.entity_description
+            assert description.device_class == SensorDeviceClass.ENERGY
+            assert description.native_unit_of_measurement == UnitOfEnergy.KILO_WATT_HOUR
+            assert description.state_class == SensorStateClass.TOTAL_INCREASING
+        plug._emeter_realtime = {"today_wh": 0, "month_wh": 0}
+        assert [entity.native_value for entity in energy_entities] == [0, 0]
+        plug._emeter_realtime = {}
+        assert [entity.native_value for entity in energy_entities] == [None, None]
+
+
 # --------------------------------------------------------------------------
 # Removed / deprecated Home Assistant APIs
 # --------------------------------------------------------------------------

@@ -65,6 +65,16 @@ def _total_energy(device: Any) -> float | None:
     return _scaled(device.emeter_realtime, "total_wh", "total", 3)
 
 
+def _today_energy(device: Any) -> float | None:
+    value = _as_float(device.emeter_realtime.get("today_wh"))
+    return None if value is None else round(value / 1000, 3)
+
+
+def _month_energy(device: Any) -> float | None:
+    value = _as_float(device.emeter_realtime.get("month_wh"))
+    return None if value is None else round(value / 1000, 3)
+
+
 @dataclass(frozen=True, kw_only=True)
 class KasaSensorEntityDescription(SensorEntityDescription):
     """Describes a Kasa cloud sensor."""
@@ -107,6 +117,22 @@ EMETER_SENSORS: tuple[KasaSensorEntityDescription, ...] = (
         state_class=SensorStateClass.TOTAL_INCREASING,
         value_fn=_total_energy,
     ),
+    KasaSensorEntityDescription(
+        key="today_energy",
+        translation_key="today_energy",
+        device_class=SensorDeviceClass.ENERGY,
+        native_unit_of_measurement=UnitOfEnergy.KILO_WATT_HOUR,
+        state_class=SensorStateClass.TOTAL_INCREASING,
+        value_fn=_today_energy,
+    ),
+    KasaSensorEntityDescription(
+        key="month_energy",
+        translation_key="month_energy",
+        device_class=SensorDeviceClass.ENERGY,
+        native_unit_of_measurement=UnitOfEnergy.KILO_WATT_HOUR,
+        state_class=SensorStateClass.TOTAL_INCREASING,
+        value_fn=_month_energy,
+    ),
 )
 
 DIAGNOSTIC_SENSORS: tuple[KasaSensorEntityDescription, ...] = (
@@ -136,18 +162,22 @@ async def async_setup_entry(
         if not device.sys_info:
             continue  # see the note in switch.py
         if device.has_emeter:
+            descriptions = tuple(
+                description
+                for description in EMETER_SENSORS
+                if description.key in device.emeter_sensor_keys
+            )
             if device.has_children:
                 # An HS300 meters each outlet separately.
                 for child in device.children:
                     entities.extend(
                         KasaSensor(coordinator, child, description, parent=device)
-                        for description in EMETER_SENSORS
+                        for description in descriptions
                     )
             else:
                 entities.extend(
                     KasaSensor(coordinator, device, description)
-                    for description in EMETER_SENSORS
-                    if not device.has_power_only_emeter or description.key == "power"
+                    for description in descriptions
                 )
 
         entities.extend(
