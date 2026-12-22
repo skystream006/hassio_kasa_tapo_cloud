@@ -1,4 +1,4 @@
-"""Sensor platform for TP-Link Kasa Cloud energy monitoring and diagnostics."""
+"""Sensor platform for TP-Link Kasa and Tapo Cloud energy monitoring and diagnostics."""
 from __future__ import annotations
 
 from collections.abc import Callable

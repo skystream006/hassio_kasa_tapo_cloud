@@ -26,7 +26,7 @@
         }
       },
       "reauth_confirm": {
-        "title": "Reauthenticate TP-Link Kasa Cloud",
+        "title": "Reauthenticate TP-Link Kasa and Tapo Cloud",
         "description": "TP-Link rejected the stored credentials for {username}. Enter the current password.",
         "data": {
           "password": "Password"

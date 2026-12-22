@@ -98,7 +98,7 @@ afterwards.
 
 ## Setup
 
-Settings → Devices & Services → Add Integration → **TP-Link Kasa Cloud**, then
+Settings → Devices & Services → Add Integration → **TP-Link Kasa and Tapo Cloud**, then
 choose **Kasa account** or **Tapo account** and enter your TP-Link email and
 password. Devices are discovered automatically.
 

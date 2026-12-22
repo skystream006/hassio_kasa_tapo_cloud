@@ -1,4 +1,4 @@
-"""Constants for the TP-Link Kasa Cloud integration."""
+"""Constants for the TP-Link Kasa and Tapo Cloud integration."""
 
 DOMAIN = "kasa_cloud"
 

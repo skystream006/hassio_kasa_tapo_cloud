@@ -1,4 +1,4 @@
-"""The TP-Link Kasa Cloud integration."""
+"""The TP-Link Kasa and Tapo Cloud integration."""
 from __future__ import annotations
 
 import logging
@@ -33,7 +33,7 @@ KasaConfigEntry = ConfigEntry[KasaDataUpdateCoordinator]
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: KasaConfigEntry) -> bool:
-    """Set up TP-Link Kasa Cloud from a config entry."""
+    """Set up TP-Link Kasa and Tapo Cloud from a config entry."""
     # Reuse Home Assistant's shared session instead of building one per
     # request, so connections are pooled and closed with HA.
     client = KasaCloudClient(

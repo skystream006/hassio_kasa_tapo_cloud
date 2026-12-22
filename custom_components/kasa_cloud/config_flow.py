@@ -1,4 +1,4 @@
-"""Config flow for the TP-Link Kasa Cloud integration."""
+"""Config flow for the TP-Link Kasa and Tapo Cloud integration."""
 from __future__ import annotations
 
 import logging
@@ -43,7 +43,7 @@ def _unique_id(account_type: str, username: str) -> str:
 
 
 class KasaCloudConfigFlow(ConfigFlow, domain=DOMAIN):
-    """Handle a config flow for TP-Link Kasa Cloud."""
+    """Handle a config flow for TP-Link Kasa and Tapo Cloud."""
 
     VERSION = 1
 

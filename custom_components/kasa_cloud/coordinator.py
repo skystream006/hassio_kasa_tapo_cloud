@@ -1,4 +1,4 @@
-"""Data update coordinator for the TP-Link Kasa Cloud integration."""
+"""Data update coordinator for the TP-Link Kasa and Tapo Cloud integration."""
 from __future__ import annotations
 
 import asyncio

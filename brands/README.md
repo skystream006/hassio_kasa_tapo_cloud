@@ -14,8 +14,9 @@ icons, not the brand logo.
 
 ## Making the icon appear
 
-The files here mirror the layout of [home-assistant/brands](https://github.com/home-assistant/brands),
-so they can be copied straight in:
+The combined Kasa–Tapo icon mirrors the layout of
+[home-assistant/brands](https://github.com/home-assistant/brands), so its PNGs
+can be copied straight in:
 
 ```
 custom_integrations/kasa_cloud/icon.png      256x256
@@ -26,30 +27,33 @@ To submit: fork `home-assistant/brands`, copy `custom_integrations/kasa_cloud/`
 into the same path there, and open a pull request. Once merged, the CDN serves
 it and the icon appears after a browser cache refresh.
 
-Only the PNGs belong in a brands submission. `kasa-mark.svg` is kept here as the
-source they were rendered from; do not copy it into the brands repo.
+Only those two PNGs belong in a brands submission. `kasa-mark.svg` is the source
+for the Kasa half. The standalone Tapo icons are in `tapo/` at the same two
+sizes; they are not a separate Home Assistant integration.
 
 ## Regenerating
 
-```bash
-rsvg-convert -w 256 -h 256 -o custom_integrations/kasa_cloud/icon.png    kasa-mark.svg
-rsvg-convert -w 512 -h 512 -o custom_integrations/kasa_cloud/icon@2x.png kasa-mark.svg
-```
-
-Both sizes are rendered natively from vector, so neither is upscaled.
+Render `kasa-mark.svg` to 256x256 and 512x512 (for example, with
+`rsvg-convert`). Keep Kasa unchanged in the upper-left triangle. In the
+lower-right triangle, fit the matching standalone Tapo PNG's gradient to
+Kasa's outer silhouette so the roof and base line up. In Kasa's 24x24
+viewBox, continue the inner roof edge along `y = x - 4.69` into the doorway
+and set the two inner walls at `x = 8.15` and `x = 16.1` for balanced feet.
+Draw an antialiased white divider with a navy outline from the top-right to
+the bottom-left (3px white over 7px navy at 256x256, doubled at 512x512).
+Keep the two PNGs in `custom_components/kasa_cloud/brand/` identical to the
+submission copies.
 
 ## Requirements these files satisfy
 
-- PNG only, square 1:1, transparent background, trimmed of empty space (the
-  mark fills its 24x24 viewBox edge to edge, so the render has no margin)
+- PNG only, square 1:1, transparent background, trimmed of empty space
 - `icon.png` exactly 256x256, `icon@2x.png` exactly 512x512
 - Lossless, optimized
 - No Home Assistant branding (the one rule the brands repo enforces strictly,
   since HA branding would imply this is an official integration)
 
-No dark-theme variant is needed: the mark is a single cyan on transparency, and
-its negative space is transparent rather than white, so it reads correctly on
-both light and dark backgrounds.
+No dark-theme variant is needed: the negative space is transparent rather than
+white.
 
 ## Provenance
 
@@ -62,3 +66,7 @@ The mark itself remains TP-Link's trademark, reproduced to identify which
 service this integration talks to — the same convention Home Assistant's own
 `tplink` integration follows. CC0 covers Simple Icons' reproduction, not the
 trademark.
+
+The Tapo mark comes from a supplied 130x130 app icon. Its white tile was
+removed, and the blue mark was cropped and resampled to both output sizes.
+The Tapo mark is also a TP-Link trademark.

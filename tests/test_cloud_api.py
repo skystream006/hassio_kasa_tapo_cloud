@@ -1,4 +1,4 @@
-"""Tests for the TP-Link Kasa Cloud client.
+"""Tests for the TP-Link Kasa and Tapo Cloud client.
 
 These cover the bugs found in the upstream audit. `cloud_api` deliberately
 depends only on aiohttp + stdlib, so it is testable without Home Assistant.

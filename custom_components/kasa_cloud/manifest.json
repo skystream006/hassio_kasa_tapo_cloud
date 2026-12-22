@@ -1,6 +1,6 @@
 {
   "domain": "kasa_cloud",
-  "name": "TP-Link Kasa Cloud",
+  "name": "TP-Link Kasa and Tapo Cloud",
   "codeowners": ["@dgivens"],
   "config_flow": true,
   "documentation": "https://github.com/skystream006/hassio_kasa_tapo_cloud",

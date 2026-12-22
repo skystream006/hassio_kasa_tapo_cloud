@@ -1,4 +1,4 @@
-"""TP-Link Kasa Cloud API client.
+"""TP-Link Kasa and Tapo Cloud API client.
 
 Talks the legacy ("v1") Kasa cloud protocol: an unsigned JSON POST to
 ``wap.tplinkcloud.com``, then per-device ``passthrough`` calls in which the

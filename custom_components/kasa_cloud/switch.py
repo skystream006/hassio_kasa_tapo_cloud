@@ -1,4 +1,4 @@
-"""Switch platform for TP-Link Kasa Cloud plugs, wall switches and strips."""
+"""Switch platform for TP-Link Kasa and Tapo Cloud plugs, wall switches and strips."""
 from __future__ import annotations
 
 from collections.abc import Coroutine

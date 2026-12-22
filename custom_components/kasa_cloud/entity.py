@@ -1,4 +1,4 @@
-"""Shared entity base for the TP-Link Kasa Cloud integration.
+"""Shared entity base for the TP-Link Kasa and Tapo Cloud integration.
 
 Upstream repeated the same ``device_info`` dict in eight places across five
 platform files, with three different variants of the ``sw_version`` guard.

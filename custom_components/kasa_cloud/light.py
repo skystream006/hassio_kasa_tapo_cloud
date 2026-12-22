@@ -1,4 +1,4 @@
-"""Light platform for TP-Link Kasa Cloud bulbs and dimmers."""
+"""Light platform for TP-Link Kasa and Tapo Cloud bulbs and dimmers."""
 from __future__ import annotations
 
 from collections.abc import Coroutine

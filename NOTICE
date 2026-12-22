@@ -1,4 +1,4 @@
-TP-Link Kasa Cloud for Home Assistant
+TP-Link Kasa and Tapo Cloud for Home Assistant
 Copyright 2026 Daniel Givens
 
 Licensed under the Apache License, Version 2.0. See the LICENSE file.
@@ -85,11 +85,14 @@ conclusion. No part of this file is legal advice.
 THIRD-PARTY ASSETS
 ------------------
 
-brands/kasa-mark.svg and the PNGs rendered from it
-(brands/custom_integrations/kasa_cloud/, custom_components/kasa_cloud/brand/)
-are the Kasa Smart mark from Simple Icons (https://simpleicons.org/), which
-publishes its icon set under CC0-1.0. The mark itself is a trademark of TP-Link
-and is reproduced only to identify the service this integration communicates
-with. CC0 covers Simple Icons' reproduction of the mark, not the trademark.
+The Kasa Smart mark in brands/kasa-mark.svg is from Simple Icons
+(https://simpleicons.org/), which publishes its icon set under CC0-1.0. The
+standalone Tapo PNGs in brands/tapo/ were derived from a supplied Tapo app
+icon. The PNGs in brands/custom_integrations/kasa_cloud/ and
+custom_components/kasa_cloud/brand/ combine the two marks.
+
+Both marks are trademarks of TP-Link and are reproduced only to identify the
+services this integration communicates with. CC0 covers Simple Icons'
+reproduction of the Kasa mark, not the trademark.
 
 This project is not affiliated with, endorsed by, or supported by TP-Link.
