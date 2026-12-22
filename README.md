@@ -181,6 +181,12 @@ python -m venv .venv
 .venv/bin/pytest
 ```
 
+To see what TP-Link's cloud says about your SMART plugs without Home
+Assistant, run `python tools/check_cloud.py` from an environment with
+`aiohttp`, such as the one above. Add `--tapo` for a Tapo sign-in. It asks for
+your password with a hidden prompt, prints no password, token or full device
+ID, and switches a plug only if you agree.
+
 ## License
 
 Contributions in this fork are licensed under [Apache-2.0](LICENSE), matching
