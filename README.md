@@ -13,7 +13,7 @@ If your devices *are* reachable locally, use the built-in
 instead. It is officially maintained, talks to devices locally, and does not
 need your account password. This integration exists only for the remote case.
 
-This is a fork of [onoffautomations/hassio_kasa_cloud](https://github.com/onoffautomations/hassio_kasa_cloud)
+This is a forked from [dgivens/hassio_kasa_cloud](https://github.com/dgivens/hassio_kasa_cloud) which is a fork of [onoffautomations/hassio_kasa_cloud](https://github.com/onoffautomations/hassio_kasa_cloud)
 with security and correctness fixes. See [CHANGES.md](CHANGES.md) for what
 differs and why.
 
