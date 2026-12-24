@@ -13,9 +13,10 @@ If your devices *are* reachable locally, use the built-in
 instead. It is officially maintained, talks to devices locally, and does not
 need your account password. This integration exists only for the remote case.
 
-This is a forked from [dgivens/hassio_kasa_cloud](https://github.com/dgivens/hassio_kasa_cloud) which is a fork of [onoffautomations/hassio_kasa_cloud](https://github.com/onoffautomations/hassio_kasa_cloud)
-with security and correctness fixes. See [CHANGES.md](CHANGES.md) for what
-differs and why.
+This project forks [dgivens/hassio_kasa_cloud](https://github.com/dgivens/hassio_kasa_cloud),
+which added security and correctness fixes to
+[onoffautomations/hassio_kasa_cloud](https://github.com/onoffautomations/hassio_kasa_cloud).
+See [CHANGES.md](CHANGES.md) for what this fork adds.
 
 ## Read this before installing
 
@@ -39,9 +40,9 @@ differs and why.
   undocumented and rate-limited. Devices poll every 60 seconds by default.
   Lowering that risks your account being throttled or temporarily blocked.
 
-## How this fork was produced
+## How the parent fork was produced
 
-The audit of the upstream code and the changes in this fork were written with
+The audit of the original upstream code and the parent fork's rewrite used
 [Claude](https://claude.com/claude-code) (Anthropic), directed and reviewed by
 the repository owner. Commits carry `Co-Authored-By: Claude` trailers.
 
@@ -49,16 +50,17 @@ Specifically, that means:
 
 - The upstream code was reviewed for security, correctness and protocol
   conformance, and the findings were checked against public reverse-engineering
-  of the TP-Link cloud API rather than taken on trust. `CHANGES.md` maps every
-  fix to the upstream line it addresses.
+  of the TP-Link cloud API rather than taken on trust. The
+  [parent fork's audit](https://github.com/dgivens/hassio_kasa_cloud/blob/43714437daac4180c648367e60a6f3c738a14f70/CHANGES.md)
+  documents those fixes.
 - The rewrite was reviewed again afterwards by separate agents. That pass caught
   a real regression — the session token had been moved to an `Authorization`
   header the API does not read, which would have broken every request — so the
   process was not merely self-confirming, but it also demonstrates that the
   first pass shipped a serious mistake.
-- There are 90 automated tests where upstream had none. Each was verified to
-  fail when the bug it covers is reintroduced (23 mutations, all caught), so the
-  suite is known to detect regressions rather than merely passing.
+- The parent fork added 90 automated tests where upstream had none. Each was
+  verified to fail when the bug it covers is reintroduced (23 mutations, all
+  caught), so the suite is known to detect regressions rather than merely passing.
 
 What that does **not** amount to:
 

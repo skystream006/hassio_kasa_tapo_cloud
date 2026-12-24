@@ -69,8 +69,9 @@ The only remaining candidates for original expression are the constant
 BASE_URL = "https://wap.tplinkcloud.com", which is a factual endpoint address
 rather than creative expression, and the class name KasaCloudDevice.
 
-Every module was rewritten; coordinator.py, entity.py and the test suite are
-new. CHANGES.md maps each change to the upstream line it replaced.
+Every module was rewritten; coordinator.py, entity.py and the test suite were
+new at version 2.0.0. The parent fork's audit records those changes:
+https://github.com/dgivens/hassio_kasa_cloud/blob/43714437daac4180c648367e60a6f3c738a14f70/CHANGES.md
 
 This measurement is reproducible:
 
