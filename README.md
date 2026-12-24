@@ -144,7 +144,8 @@ or a group.
 
 Add the P115 through **Tapo account** and the EP25 through **Kasa account**.
 Both expose current power in W and energy used today and this month in kWh
-when the cloud reports those fields. Energy readings refresh every five
+when the cloud reports those fields. If the energy reply omits current power,
+it is read separately with `get_current_power`. Energy readings refresh every five
 minutes, separately from on/off state. The consumption sensors support Home
 Assistant's Energy dashboard; choose one of the two, not both for the same
 plug, to avoid double-counting. Daily and monthly counters reset according to

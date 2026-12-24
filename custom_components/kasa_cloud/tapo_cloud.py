@@ -142,6 +142,14 @@ def energy_readings(data: object) -> dict[str, int | float]:
     return readings
 
 
+def current_power_mw(data: object) -> int | None:
+    """Convert a ``get_current_power`` reply, which is in watts, to mW."""
+    watts = _find_reading(data, "current_power")
+    if watts is not None and (power_mw := watts * 1000) < float("inf"):
+        return round(power_mw)
+    return None
+
+
 class TapoIotCloud:
     """Read and switch SMART plugs through the IoT cloud."""
 
@@ -319,35 +327,33 @@ class TapoIotCloud:
                 return
         raise IotCloudError("the plug did not confirm the change")
 
-    async def energy_usage(
-        self, server: str, device_id: str, *, power_fallback: bool = False
-    ) -> dict[str, int | float]:
-        """Read power and daily/monthly consumption from a metered SMART plug."""
+    async def energy_usage(self, server: str, device_id: str) -> dict[str, int | float]:
+        """Read power and daily/monthly consumption from a metered SMART plug.
+
+        Current firmware often leaves ``current_power`` out of
+        ``get_energy_usage``, so live power then comes from ``get_current_power``.
+        """
         path = f"/v1/things/{_path_id(device_id)}/usage"
         data = await self._request(
             "POST", server, path, body={"method": "get_energy_usage"}
         )
         readings = energy_readings(data)
-        if power_fallback:
-            if "power_mw" in readings:
-                readings["power_mw"] = round(readings["power_mw"])
+        if "power_mw" not in readings:
+            try:
+                power_mw = current_power_mw(
+                    await self._request(
+                        "POST", server, path, body={"method": "get_current_power"}
+                    )
+                )
+            except IotCloudError as err:
+                if not readings:
+                    raise
+                _LOGGER.debug("Fallback power read failed for %s: %s", device_id, err)
             else:
-                try:
-                    readings["power_mw"] = await self._read_current_power_mw(server, path)
-                except IotCloudError as err:
-                    if not readings:
-                        raise
-                    _LOGGER.debug("Fallback power read failed for %s: %s", device_id, err)
+                if power_mw is not None:
+                    readings["power_mw"] = power_mw
+                elif not readings:
+                    raise IotCloudError("it returned no valid power reading")
         if not readings:
             raise IotCloudError("it returned no valid energy readings")
         return readings
-
-    async def _read_current_power_mw(self, server: str, path: str) -> int:
-        data = await self._request(
-            "POST", server, path, body={"method": "get_current_power"}
-        )
-        watts = _find_reading(data, "current_power")
-        # Unlike get_energy_usage, get_current_power returns watts.
-        if watts is not None and (power_mw := watts * 1000) < float("inf"):
-            return round(power_mw)
-        raise IotCloudError("it returned no valid power reading")

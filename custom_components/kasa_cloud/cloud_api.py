@@ -31,7 +31,13 @@ from collections.abc import Iterator
 import aiohttp
 from yarl import URL
 
-from .tapo_cloud import IotCloudError, TapoIotCloud, energy_readings, iot_server
+from .tapo_cloud import (
+    IotCloudError,
+    TapoIotCloud,
+    current_power_mw,
+    energy_readings,
+    iot_server,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -651,7 +657,6 @@ class SmartCloudPlug(KasaCloudDevice):
     """
 
     emeter_sensor_keys = frozenset({"power", "today_energy", "month_energy"})
-    _iot_power_fallback = False
 
     # Which path last reached the plug.
     _use_passthrough = False
@@ -771,11 +776,21 @@ class SmartCloudPlug(KasaCloudDevice):
         if not self._use_passthrough:
             with _iot_errors():
                 return await self.client.iot.energy_usage(
-                    self._iot_server(),
-                    self.device_id,
-                    power_fallback=self._iot_power_fallback,
+                    self._iot_server(), self.device_id
                 )
         readings = energy_readings(await self._send_smart("get_energy_usage"))
+        if "power_mw" not in readings:
+            try:
+                power_mw = current_power_mw(await self._send_smart("get_current_power"))
+            except KasaCloudAuthError:
+                raise
+            except KasaCloudError as err:
+                if not readings:
+                    raise
+                _LOGGER.debug("Fallback power read failed for %s: %s", self.device_id, err)
+            else:
+                if power_mw is not None:
+                    readings["power_mw"] = power_mw
         if not readings:
             raise KasaCloudError("SMART get_energy_usage returned no valid energy readings")
         return readings
@@ -920,8 +935,6 @@ class TapoCloudDevice(SmartCloudPlug):
 
 class KasaEP25CloudDevice(SmartCloudPlug):
     """The SMART variant of the Kasa EP25."""
-
-    _iot_power_fallback = True
 
     @property
     def is_supported(self) -> bool:

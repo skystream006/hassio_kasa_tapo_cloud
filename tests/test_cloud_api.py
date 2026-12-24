@@ -1140,6 +1140,26 @@ async def test_p115_energy_over_passthrough_resets_and_clears_failed_reads(caplo
     assert methods.count("get_energy_usage") == 3
 
 
+async def test_p115_passthrough_reads_power_from_get_current_power():
+    def handler(url, payload):
+        if payload["method"] == "login":
+            return FakeResponse(LOGIN_OK, url=url)
+        method = json.loads(payload["params"]["requestData"])["method"]
+        replies = {
+            "get_device_info": {"device_on": True},
+            "get_energy_usage": {"today_energy": 55, "month_energy": 2500},
+            "get_current_power": {"current_power": 7},
+        }
+        return FakeResponse(smart_response(replies[method]), url=url)
+
+    client, _ = make_tapo_client(handler)
+    plug = TapoCloudDevice({"deviceId": "TAPO", "deviceModel": "P115"}, client)
+
+    await plug.update()
+
+    assert plug.emeter_realtime == {"power_mw": 7000, "today_wh": 55, "month_wh": 2500}
+
+
 async def test_p115_energy_auth_failure_is_not_swallowed():
     logins = 0
 
@@ -1278,6 +1298,8 @@ async def test_smart_ep25_clears_failed_energy_readings_without_losing_switch_st
         command = json.loads(payload["params"]["requestData"])
         if command["method"] == "get_device_info":
             return FakeResponse(smart_response({"device_on": True}), url=url)
+        if command["method"] == "get_current_power":
+            return FakeResponse(smart_response({}), url=url)
         assert command["method"] == "get_energy_usage"
         return FakeResponse(next(energy_replies), url=url)
 
@@ -1399,7 +1421,9 @@ class FakeIot:
                 self.version += 1
             return FakeResponse({"shadows": [shadow]})
         if path.endswith("/usage"):
-            return FakeResponse(self.usage[body["method"]])
+            return FakeResponse(
+                self.usage.get(body["method"], {"code": -40210, "message": "unsupported"})
+            )
         assert method == "PATCH"
         self.writes.append(body)
         if body["version"] != self.version + 1:
@@ -1502,6 +1526,7 @@ async def test_plug_the_iot_cloud_lists_as_offline_is_unavailable():
     assert plug.is_connected is False
 
 
+@pytest.mark.parametrize("device", [TapoCloudDevice, KasaEP25CloudDevice])
 @pytest.mark.parametrize(
     ("energy", "power", "expected"),
     [
@@ -1518,9 +1543,12 @@ async def test_plug_the_iot_cloud_lists_as_offline_is_unavailable():
         ),
     ],
 )
-async def test_smart_ep25_iot_power_fallback_preserves_energy_totals(energy, power, expected):
+async def test_smart_iot_power_fallback_preserves_energy_totals(
+    device, energy, power, expected
+):
     usage = {"get_energy_usage": energy, "get_current_power": power}
-    plug, session = iot_plug(FakeIot(usage=usage), device=KasaEP25CloudDevice)
+    plug, session = iot_plug(FakeIot(usage=usage), device=device)
+    plug.device_info["deviceModel"] = "P115" if device is TapoCloudDevice else "EP25"
 
     await plug.update()
 

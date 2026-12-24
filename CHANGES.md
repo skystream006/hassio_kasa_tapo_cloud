@@ -22,8 +22,10 @@ For inherited legacy Kasa fixes, see the
   SMART reachability reflects whether the last state poll reached the plug,
   not the legacy device list's status.
 - **Tapo P115 and SMART Kasa EP25:** expose live power in W and daily and
-  monthly energy in kWh when the cloud reports them. The EP25 retains its
-  live-power fallback. Missing energy readings do not disable switch control.
+  monthly energy in kWh when the cloud reports them. When `get_energy_usage`
+  omits current power, as current firmware often does, both plugs read it
+  from `get_current_power` over either cloud route. Missing energy readings
+  do not disable switch control.
   These cloud readings remain experimental and unverified on physical hardware.
 
 ## Branding and diagnostics
