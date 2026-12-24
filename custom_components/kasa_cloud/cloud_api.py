@@ -650,6 +650,9 @@ class SmartCloudPlug(KasaCloudDevice):
     a Kasa field is overridden here.
     """
 
+    emeter_sensor_keys = frozenset({"power", "today_energy", "month_energy"})
+    _iot_power_fallback = False
+
     # Which path last reached the plug.
     _use_passthrough = False
 
@@ -767,15 +770,15 @@ class SmartCloudPlug(KasaCloudDevice):
     async def _read_emeter_data(self) -> dict[str, int | float]:
         if not self._use_passthrough:
             with _iot_errors():
-                power = await self.client.iot.current_power_mw(
-                    self._iot_server(), self.device_id
+                return await self.client.iot.energy_usage(
+                    self._iot_server(),
+                    self.device_id,
+                    power_fallback=self._iot_power_fallback,
                 )
-            return {"power_mw": power}
-        data = await self._send_smart("get_energy_usage")
-        power_mw = data.get("current_power")
-        if type(power_mw) is not int or power_mw < 0:
-            raise KasaCloudError("SMART get_energy_usage returned no valid power reading")
-        return {"power_mw": power_mw}
+        readings = energy_readings(await self._send_smart("get_energy_usage"))
+        if not readings:
+            raise KasaCloudError("SMART get_energy_usage returned no valid energy readings")
+        return readings
 
     async def _read_state(self) -> dict:
         """Try the path that last reached the plug, then the other one."""
@@ -906,8 +909,6 @@ class SmartCloudPlug(KasaCloudDevice):
 class TapoCloudDevice(SmartCloudPlug):
     """A SMART plug listed by a Tapo sign-in."""
 
-    emeter_sensor_keys = frozenset({"power", "today_energy", "month_energy"})
-
     @property
     def is_supported(self) -> bool:
         return self.device_type.upper() in TAPO_SUPPORTED_DEVICE_TYPES
@@ -916,21 +917,11 @@ class TapoCloudDevice(SmartCloudPlug):
     def has_emeter(self) -> bool:
         return self.model.partition("(")[0].strip().upper() == "P115"
 
-    async def _read_emeter_data(self) -> dict[str, int | float]:
-        if not self._use_passthrough:
-            with _iot_errors():
-                return await self.client.iot.energy_usage(
-                    self._iot_server(), self.device_id
-                )
-        data = await self._send_smart("get_energy_usage")
-        with _iot_errors():
-            return energy_readings(data)
-
 
 class KasaEP25CloudDevice(SmartCloudPlug):
     """The SMART variant of the Kasa EP25."""
 
-    emeter_sensor_keys = frozenset({"power"})
+    _iot_power_fallback = True
 
     @property
     def is_supported(self) -> bool:

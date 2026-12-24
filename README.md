@@ -113,13 +113,13 @@ prompt you to re-authenticate rather than silently failing.
 | Platform | Entities |
 |---|---|
 | `switch` | One per plug or wall switch; one per outlet on a power strip. Status LED toggle where the device reports one. |
-| `sensor` | Energy monitoring (power, voltage, current, total) on metered Kasa hardware — per outlet on an HS300. Tapo P115: power, today's energy, and this month's energy. Wi-Fi signal strength (disabled by default). |
+| `sensor` | Energy monitoring (power, voltage, current, total) on legacy metered Kasa hardware — per outlet on an HS300. Tapo P115 and SMART Kasa EP25: power, today's energy, and this month's energy. Wi-Fi signal strength (disabled by default). |
 | `binary_sensor` | Cloud reachability; overheat state where the device reports it. |
 | `button` | Reboot (disabled by default — on a strip it power-cycles every outlet). |
 | `light` | Bulbs and wall dimmers: on/off, brightness, colour temperature, colour. |
 
-Entities are only created for capabilities a device actually reports, so you
-should not see sensors that can never have a value.
+Entities are created for capabilities a device reports or that its model is
+known to support. Sensors show an unknown value when a reading is missing.
 
 ### Power strips
 
@@ -138,10 +138,11 @@ master relay, so such an entity cannot report a truthful state when outlets
 differ. To switch everything at once, target the outlet switches from a script
 or a group.
 
-### Tapo P115 energy monitoring
+### Tapo P115 and SMART Kasa EP25 energy monitoring
 
-Add the P115 through **Tapo account**. It exposes current power in W and
-today's / this month's consumption in kWh. Energy readings refresh every five
+Add the P115 through **Tapo account** and the EP25 through **Kasa account**.
+Both expose current power in W and energy used today and this month in kWh
+when the cloud reports those fields. Energy readings refresh every five
 minutes, separately from on/off state. The consumption sensors support Home
 Assistant's Energy dashboard; choose one of the two, not both for the same
 plug, to avoid double-counting. Daily and monthly counters reset according to
@@ -149,7 +150,7 @@ the plug's clock, and Home Assistant treats a decrease as a new meter cycle.
 
 If an energy read fails, its readings become unknown without disabling the
 plug's switch. Missing fields are not replaced with zero. Voltage, current,
-and lifetime consumption are not exposed for the P115.
+and lifetime consumption are not exposed for either SMART plug.
 Reload the integration after updating to create the new sensors.
 
 ## Known limitations
@@ -162,10 +163,9 @@ Reload the integration after updating to create the new sensors.
   for the P115 only and remains unverified on physical hardware.
 - Add the **Kasa EP25** via **Kasa account**. The legacy EP25
   (`IOT.SMARTPLUGSWITCH`) uses the existing switch and energy sensors. The
-  SMART EP25 (`SMART.KASAPLUG`) has experimental on/off and live power
-  support; its cloud path has not been verified on hardware. Voltage, current,
-  and cumulative energy are not exposed for the SMART variant. Other
-  `SMART.KASAPLUG` models are not supported.
+  SMART EP25 (`SMART.KASAPLUG`) has experimental on/off, live power, and
+  daily/monthly consumption support; its cloud readings have not been verified
+  on hardware. Other `SMART.KASAPLUG` models are not supported.
 - **SMART plugs (Tapo and the SMART EP25) use TP-Link's IoT cloud.** The Kasa
   cloud can report them offline and refuse to relay commands to them, so they
   are read and switched through `<region>-app-server.iot.i.tplinknbu.com`,

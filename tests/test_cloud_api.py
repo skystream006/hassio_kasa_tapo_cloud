@@ -1211,7 +1211,7 @@ async def test_tapo_rejects_a_state_reply_without_a_boolean_on_off_value():
     assert plug.is_on is None
 
 
-async def test_smart_ep25_uses_kasa_sign_in_and_smart_switch_and_power_commands():
+async def test_smart_ep25_uses_kasa_sign_in_and_smart_switch_and_energy_commands():
     state = False
 
     def handler(url, payload):
@@ -1227,7 +1227,10 @@ async def test_smart_ep25_uses_kasa_sign_in_and_smart_switch_and_power_commands(
             return FakeResponse(smart_response({"device_on": state}), url=url)
         if command["method"] == "get_energy_usage":
             return FakeResponse(
-                smart_response({"current_power": 26219, "today_energy": 3}), url=url
+                smart_response(
+                    {"current_power": 26219, "today_energy": 3, "month_energy": 1250}
+                ),
+                url=url,
             )
         assert command["method"] == "set_device_info"
         state = command["params"]["device_on"]
@@ -1238,7 +1241,7 @@ async def test_smart_ep25_uses_kasa_sign_in_and_smart_switch_and_power_commands(
 
     await plug.update()
     assert plug.is_on is False
-    assert plug.emeter_realtime == {"power_mw": 26219}
+    assert plug.emeter_realtime == {"power_mw": 26219, "today_wh": 3, "month_wh": 1250}
     await plug.turn_on()
     await plug.update(include_emeter=False)
     assert plug.is_on is True
@@ -1259,8 +1262,13 @@ async def test_smart_ep25_uses_kasa_sign_in_and_smart_switch_and_power_commands(
     ]
 
 
-async def test_smart_ep25_clears_failed_power_reading_without_losing_switch_state():
-    energy_replies = iter([smart_response({"current_power": 0}), smart_response({})])
+async def test_smart_ep25_clears_failed_energy_readings_without_losing_switch_state():
+    energy_replies = iter(
+        [
+            smart_response({"current_power": 0, "today_energy": 0, "month_energy": 250}),
+            smart_response({}),
+        ]
+    )
 
     def handler(url, payload):
         if payload["method"] == "login":
@@ -1276,7 +1284,7 @@ async def test_smart_ep25_clears_failed_power_reading_without_losing_switch_stat
     client, _ = make_client(handler)
     _, _, plug = await client.get_devices()
     await plug.update()
-    assert plug.emeter_realtime == {"power_mw": 0}
+    assert plug.emeter_realtime == {"power_mw": 0, "today_wh": 0, "month_wh": 250}
 
     await plug.update()
     assert plug.is_on is True
@@ -1418,7 +1426,17 @@ def iot_plug(iot, device=TapoCloudDevice):
 
 
 async def test_smart_plug_is_read_and_switched_through_the_iot_cloud():
-    iot = FakeIot()
+    iot = FakeIot(
+        usage={
+            "get_energy_usage": {
+                "energy_usage": {
+                    "current_power": 12345,
+                    "today_energy": 0,
+                    "month_energy": 1234,
+                }
+            }
+        }
+    )
 
     def handler(url, payload):
         if payload["method"] == "login":
@@ -1432,7 +1450,7 @@ async def test_smart_plug_is_read_and_switched_through_the_iot_cloud():
 
     await plug.update()
     assert (plug.is_on, plug.is_connected) == (False, True)
-    assert plug.emeter_realtime == {"power_mw": 12345}
+    assert plug.emeter_realtime == {"power_mw": 12345, "today_wh": 0, "month_wh": 1234}
     await plug.turn_on()
     await plug.update(include_emeter=False)
     assert plug.is_on is True
@@ -1484,13 +1502,31 @@ async def test_plug_the_iot_cloud_lists_as_offline_is_unavailable():
     assert plug.is_connected is False
 
 
-async def test_iot_power_in_watts_is_converted_to_milliwatts():
-    usage = {"get_energy_usage": {}, "get_current_power": {"current_power": 12}}
-    plug, _ = iot_plug(FakeIot(usage=usage), device=KasaEP25CloudDevice)
+@pytest.mark.parametrize(
+    ("energy", "power", "expected"),
+    [
+        ({}, {"current_power": 12}, {"power_mw": 12000}),
+        (
+            {"today_energy": 55, "month_energy": 2500},
+            {"current_power": 0},
+            {"power_mw": 0, "today_wh": 55, "month_wh": 2500},
+        ),
+        (
+            {"today_energy": 55, "month_energy": 2500},
+            {"code": 123, "message": "Unavailable"},
+            {"today_wh": 55, "month_wh": 2500},
+        ),
+    ],
+)
+async def test_smart_ep25_iot_power_fallback_preserves_energy_totals(energy, power, expected):
+    usage = {"get_energy_usage": energy, "get_current_power": power}
+    plug, session = iot_plug(FakeIot(usage=usage), device=KasaEP25CloudDevice)
 
     await plug.update()
 
-    assert plug.emeter_realtime == {"power_mw": 12000}
+    assert plug.emeter_realtime == expected
+    assert plug.is_connected
+    assert sum(request["url"].endswith("/usage") for request in session.iot_requests) == 2
 
 
 @pytest.mark.parametrize("wrapped", [False, True])

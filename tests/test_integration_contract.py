@@ -220,38 +220,17 @@ def test_sensor_translation_keys_are_all_defined(translations):
     assert used <= defined, f"untranslated sensor keys: {used - defined}"
 
 
-async def test_smart_ep25_exposes_watts_without_unsupported_emeter_sensors():
-    from types import SimpleNamespace
-    from unittest.mock import Mock
-
-    cloud = importlib.import_module("kasa_cloud.cloud_api")
-    sensor = importlib.import_module("kasa_cloud.sensor")
-    client = cloud.KasaCloudClient("user@example.com", "pw", Mock())
-    plug = cloud.KasaEP25CloudDevice(
-        {"deviceId": "ep25", "deviceModel": "EP25", "deviceType": "SMART.KASAPLUG"},
-        client,
-    )
-    plug.sys_info = {"device_on": True, "rssi": -45}
-    plug._emeter_realtime = {"power_mw": 26219}
-    coordinator = SimpleNamespace(data={"ep25": plug})
-    entities = []
-
-    await sensor.async_setup_entry(
-        None, SimpleNamespace(runtime_data=coordinator), entities.extend
-    )
-
-    assert {entity.entity_description.key: entity.native_value for entity in entities} == {
-        "power": 26.2,
-        "rssi": -45,
-    }
-
-
 @pytest.mark.parametrize(
     ("model", "device_type", "expected"),
     [
         (
             "P115(US)",
             "SMART.TAPOPLUG",
+            {"power": 26.2, "today_energy": 1.234, "month_energy": 45.678},
+        ),
+        (
+            "EP25(US)",
+            "SMART.KASAPLUG",
             {"power": 26.2, "today_energy": 1.234, "month_energy": 45.678},
         ),
         ("P100", "SMART.TAPOPLUG", {}),
@@ -269,10 +248,11 @@ async def test_plugs_expose_only_their_supported_energy_sensors(model, device_ty
     cloud = importlib.import_module("kasa_cloud.cloud_api")
     sensor = importlib.import_module("kasa_cloud.sensor")
     client = cloud.KasaCloudClient("user@example.com", "pw", Mock())
-    device_class = (
-        cloud.TapoCloudDevice
-        if device_type == "SMART.TAPOPLUG" else cloud.KasaCloudDevice
-    )
+    device_class = {
+        "SMART.TAPOPLUG": cloud.TapoCloudDevice,
+        "SMART.KASAPLUG": cloud.KasaEP25CloudDevice,
+        "IOT.SMARTPLUGSWITCH": cloud.KasaCloudDevice,
+    }[device_type]
     plug = device_class(
         {"deviceId": "plug", "deviceModel": model, "deviceType": device_type}, client
     )
@@ -291,7 +271,7 @@ async def test_plugs_expose_only_their_supported_energy_sensors(model, device_ty
         **expected, "rssi": -45
     }
 
-    if model == "P115(US)":
+    if "today_energy" in expected:
         from homeassistant.components.sensor import SensorDeviceClass, SensorStateClass
         from homeassistant.const import UnitOfEnergy
 
