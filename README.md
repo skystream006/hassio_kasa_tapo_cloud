@@ -16,7 +16,26 @@ need your account password. This integration exists only for the remote case.
 This project forks [dgivens/hassio_kasa_cloud](https://github.com/dgivens/hassio_kasa_cloud),
 which added security and correctness fixes to
 [onoffautomations/hassio_kasa_cloud](https://github.com/onoffautomations/hassio_kasa_cloud).
-See [CHANGES.md](CHANGES.md) for what this fork adds.
+
+## What this fork adds
+
+- **Separate Kasa and Tapo sign-ins.** Add both accounts with the same TP-Link
+  email if you have devices from both brands. Experimental Tapo support covers
+  on/off control for plugs, not bulbs, strips, hubs, or cameras.
+- **SMART Kasa EP25 support.** Add this variant through **Kasa account**, not
+  **Tapo account**. Existing Kasa entries and legacy EP25 support are unchanged.
+- **Energy monitoring for the Tapo P115 and SMART Kasa EP25.** Both report live
+  power in watts and daily and monthly energy in kWh when the cloud supplies
+  those readings. If the energy reply omits live power, the integration requests
+  it separately. These readings have not been verified on physical hardware.
+- **SMART cloud connectivity and diagnostics.** SMART plugs use TP-Link's
+  regional IoT cloud with passthrough fallbacks. The
+  [cloud diagnostic](tools/check_cloud.py) can check discovery and connectivity
+  outside Home Assistant.
+- **Combined Kasa and Tapo branding.** The Home Assistant and HACS name and icon
+  have changed, but the integration ID remains `kasa_cloud`.
+
+See [CHANGES.md](CHANGES.md) for the full list of changes from the parent fork.
 
 ## Read this before installing
 
@@ -144,12 +163,13 @@ or a group.
 
 Add the P115 through **Tapo account** and the EP25 through **Kasa account**.
 Both expose current power in W and energy used today and this month in kWh
-when the cloud reports those fields. If the energy reply omits current power,
-it is read separately with `get_current_power`. Energy readings refresh every five
-minutes, separately from on/off state. The consumption sensors support Home
-Assistant's Energy dashboard; choose one of the two, not both for the same
-plug, to avoid double-counting. Daily and monthly counters reset according to
-the plug's clock, and Home Assistant treats a decrease as a new meter cycle.
+when the cloud reports those fields. The **Current consumption** sensor shows
+live power, not accumulated energy. If the energy reply omits current power,
+the integration requests it separately with `get_current_power`. Energy readings
+refresh every five minutes, separately from on/off state. The daily and monthly
+energy sensors support Home Assistant's Energy dashboard; choose just one per
+plug to avoid double-counting. Daily and monthly counters reset according to the
+plug's clock, and Home Assistant treats a decrease as a new meter cycle.
 
 If an energy read fails, its readings become unknown without disabling the
 plug's switch. Missing fields are not replaced with zero. Voltage, current,
